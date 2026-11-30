@@ -76,3 +76,58 @@ def test_parsed_edit_outcomes():
         outcomes = {}
         parse_worker_output(reply, ["lib/a.js"], PREV, outcomes=outcomes)
         assert outcomes == {"lib/a.ts": expected}
+
+
+def test_deterministic_zero_error_draft_skips_llm_or_falls_back_on_rejection(tmp_path):
+    import asyncio, json, types
+    from migration_swarm.core import config, graph
+    from migration_swarm.core.budget import CostMeter
+    from migration_swarm.core.context import RepoSpec, RunContext
+
+    class FakeLLM:
+        def __init__(self):
+            self.calls = []
+        def model_for(self, role):
+            return f"fake:{role}"
+        async def complete(self, role, system, user, **_):
+            self.calls.append((role, user))
+            return types.SimpleNamespace(text="```ts\n// file: a.ts\nexport const a: number = 1;\n```",
+                                         stop_reason="end_turn", cost_usd=0.01, model="fake:worker",
+                                         usage=types.SimpleNamespace(prompt_tokens=10, output_tokens=10))
+
+    def make_ctx(name, reject_first):
+        rd, wd = tmp_path / f"{name}_run", tmp_path / f"{name}_work"
+        rd.mkdir(); wd.mkdir()
+        (wd / "a.js").write_text("export const a = 1;\n")
+        cfg = config.load(budget_usd=1.0, concurrency=1)
+        ctx = RunContext(name, "js-to-ts", rd, wd, str(wd), RepoSpec("node:22", "", "", "other", ["."], []),
+                         cfg, CostMeter(1.0, cfg["prices"]))
+        ctx.llm = FakeLLM()
+        seen = {"n": 0}
+        pack = types.SimpleNamespace(
+            ESCAPE_KEYS=[],
+            analyze=lambda _c: {"files": ["a.js"], "edges": {"a.js": []}, "loc": {"a.js": 1}, "total_loc": 1, "cycles": []},
+            setup=lambda _c: {"initial_drafts": {"a.js": {"files": {"a.ts": "export const a: number = 1;\n"}, "reasons": []}}},
+            worker_prompt=lambda _c, _s, _fs, retry, _d: ("sys", json.dumps(retry)),
+            parse_worker_output=lambda text, exp, prev, outcomes=None: ({"a.ts": "export const a: number = 1;\n"}, [], []),
+            judge=lambda _c, _s, _uf, cands, _a, _l: {"a.js": (
+                {"accepted": False, "reasons": ["drift"], "escapes": {}}
+                if reject_first and (seen.__setitem__("n", seen["n"] + 1) or seen["n"] == 1)
+                else {"accepted": True, "reasons": [], "escapes": {}})},
+            finalize=lambda _c, _s: {},
+        )
+        return ctx, pack
+
+    ctx_ok, pack_ok = make_ctx("fast", False)
+    asyncio.run(graph.execute(ctx_ok, pack_ok))
+    rep_ok = json.loads((ctx_ok.run_dir / "report.json").read_text())
+    assert ctx_ok.llm.calls == []
+    assert rep_ok["result"]["files_by_status"] == {"accepted": 1}
+    assert rep_ok["files"][0]["model"] == "deterministic"
+
+    ctx_fb, pack_fb = make_ctx("fallback", True)
+    asyncio.run(graph.execute(ctx_fb, pack_fb))
+    rep_fb = json.loads((ctx_fb.run_dir / "report.json").read_text())
+    assert len(ctx_fb.llm.calls) == 1
+    assert "drift" in ctx_fb.llm.calls[0][1]
+    assert rep_fb["result"]["files_by_status"] == {"accepted": 1}

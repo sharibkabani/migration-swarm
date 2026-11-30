@@ -286,8 +286,12 @@ def build(ctx: RunContext, pack) -> StateGraph:
                         seed["previous"].update(drafts[f]["files"])
                         seed["reasons"].extend(drafts[f]["reasons"])
                 while not stop["reason"] and u["status"] == "pending" and (step := ladder(u["attempts"], n_retries)):
-                    retry = retry_context(u["history"], seed)
-                    c = await attempt(uid, unit_files[uid], setup, u["attempts"], step[0], step[1], retry)
+                    if u["attempts"] == 0 and seed and not seed["reasons"]:
+                        c = {"files": seed["previous"], "problems": [], "requests": [], "model": "deterministic",
+                             "cost": 0.0, "attempt": 0, "degraded": False}
+                    else:
+                        retry = retry_context(u["history"], seed)
+                        c = await attempt(uid, unit_files[uid], setup, u["attempts"], step[0], step[1], retry)
                     if c.get("error") in ("budget", "cancelled", "plan_limit"):  # not an attempt; unit stays pending
                         halt(c["error"])
                         return
