@@ -192,6 +192,8 @@ def build(ctx: RunContext, pack) -> StateGraph:
                 requests = [{**r, "from": uid} for r in c.get("requests", [])]
                 ctx.emit("verdict", unit=uid, files=unit_files[uid], attempt=u["attempts"], status=u["status"],
                          reasons=reasons[:3])
+                # files this acceptance broke elsewhere: {source path: {"reasons": [...], "files": {path: text}}}
+                u["_collateral"] = v.get("collateral") or {}
                 return u, requests
         if u["status"] == "pending" and ladder(u["attempts"], n_retries) is None:
             u["status"] = "failed"
@@ -263,9 +265,27 @@ def build(ctx: RunContext, pack) -> StateGraph:
             for ev in resolved.values():  # wake units waiting on imports; they see the stop and return
                 ev.set()
 
+        optimistic = ctx.cfg.get("schedule", "deps") == "optimistic"
+        spawned: set = set()
+
+        def reopen(collateral: dict, by: str) -> None:
+            """Optimistic mode: an accepted unit broken by a later acceptance gets another attempt (edits on its
+            accepted text, with the new errors). Without a ladder step left it stays accepted and finalize reports it."""
+            for uid in {file_unit[f] for f in collateral if f in file_unit} - {by}:
+                u = units[uid]
+                if u["status"] not in ("accepted", "degraded") or ladder(u["attempts"], n_retries) is None:
+                    continue
+                fs = [f for f in unit_files[uid] if f in collateral]
+                units[uid] = {**u, "status": "pending", "history": [*u["history"], {
+                    "attempt": u["attempts"], "model": "collateral", "reasons": [r for f in fs for r in collateral[f]["reasons"]],
+                    "output_files": {p: t for f in fs for p, t in collateral[f]["files"].items()}}]}
+                status_of[uid] = "pending"
+                ctx.log(f"unit {uid}: reopened; accepting {by} broke it")
+                spawned.add(asyncio.create_task(run_unit(uid)))
+
         async def run_unit(uid: str) -> None:
             waiting_since = time.monotonic()
-            pending_deps = [d for d in deps[uid] if not resolved[d].is_set()]
+            pending_deps = [] if optimistic else [d for d in deps[uid] if not resolved[d].is_set()]
             for d in pending_deps:
                 await resolved[d].wait()
             if stop["reason"]:
@@ -298,8 +318,11 @@ def build(ctx: RunContext, pack) -> StateGraph:
                     async with judge_lock:
                         accepted = [x for x, st in status_of.items() if st in ("accepted", "degraded")]
                         u, new = await asyncio.to_thread(settle, uid, u, c, unit_files, u.get("layer", 0), accepted)
+                        collateral = u.pop("_collateral", None)
                         units[uid] = u
                         status_of[uid] = u["status"]
+                        if optimistic and collateral:
+                            reopen(collateral, uid)
                         save()
                     requests += new
             if stop["reason"]:
@@ -315,13 +338,18 @@ def build(ctx: RunContext, pack) -> StateGraph:
 
         ctx.emit("phase", phase="migrate", detail=f"{len(units)} units; each starts when the files it imports are done")
         save()
-        tasks = [asyncio.create_task(run_unit(uid)) for uid, u in units.items() if u["status"] == "pending"]
+        live = {asyncio.create_task(run_unit(uid)) for uid, u in units.items() if u["status"] == "pending"}
         try:
-            await asyncio.gather(*tasks)
+            while live or spawned:  # reopened units add tasks while others run
+                live |= spawned
+                spawned.clear()
+                done, live = await asyncio.wait(live, return_when=asyncio.FIRST_COMPLETED)
+                for t in done:
+                    t.result()
         except BaseException:
-            for t in tasks:
+            for t in live | spawned:
                 t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*live, *spawned, return_exceptions=True)
             raise
         return {"units": units, "steward_log": steward_log, "stop_reason": stop["reason"]}
 

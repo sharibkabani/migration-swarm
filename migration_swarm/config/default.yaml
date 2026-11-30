@@ -19,7 +19,7 @@ provider_models:
     steward: openai:gpt-6.2-sol
     planner: openai:gpt-6.2-sol
 effort:            # per role: Claude output_config.effort, OpenAI reasoning_effort, Gemini thinking_level
-  worker: medium
+  worker: low       # most worker edits are annotations; medium spent ~15k thinking tokens per call
   escalation: medium
   steward: medium
   planner: low
@@ -39,6 +39,8 @@ plan:
 budget_usd: 5.0
 per_file_token_cap: 400000 # input+output tokens across all attempts for one unit
 concurrency: 8
+schedule: optimistic   # optimistic: every unit starts at once against its imports' current interfaces;
+                       # an accepted unit a later acceptance breaks is reopened. deps: wait for imports first.
 retries_before_escalation: 2
 
 # USD per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing (read 2026-11-27).

@@ -15,6 +15,7 @@ from tests.test_resume import _setup_run
 @pytest.mark.docker
 def test_unit_starts_when_its_imports_are_done_not_its_layer(tmp_path, monkeypatch):
     ctx = _setup_run(tmp_path, monkeypatch, "sched")
+    ctx.cfg["schedule"] = "deps"
     real = FakeChat._generate
 
     def slow_cycle(self, messages, stop=None, run_manager=None, **kw):
@@ -35,3 +36,58 @@ def test_unit_starts_when_its_imports_are_done_not_its_layer(tmp_path, monkeypat
     report = json.loads((ctx.run_dir / "report.json").read_text())
     assert report["model_call_s_by_unit"]["lib/a.js"] >= 8
     assert report["complete"] and report["result"]["files_by_status"] == {"accepted": 5}
+
+
+def test_optimistic_starts_dependents_at_once_and_reopens_what_a_later_acceptance_breaks(tmp_path):
+    import types
+    from migration_swarm.core import config
+    from migration_swarm.core.budget import CostMeter
+    from migration_swarm.core.context import RepoSpec, RunContext
+
+    calls = []
+
+    class FakeLLM:
+        def model_for(self, role):
+            return f"fake:{role}"
+
+        async def complete(self, role, system, user, *, key, **_):
+            calls.append((key, user))
+            await asyncio.sleep(0.05 if key == "use.js" else 0.3)  # the dependency is slow
+            return types.SimpleNamespace(text="", stop_reason="end_turn", cost_usd=0.0, model="fake:worker",
+                                         usage=types.SimpleNamespace(prompt_tokens=1, output_tokens=1))
+
+    rd, wd = tmp_path / "run", tmp_path / "work"
+    rd.mkdir(); wd.mkdir()
+    cfg = config.load(budget_usd=1.0, concurrency=4)
+    assert cfg["schedule"] == "optimistic"
+    ctx = RunContext("opt", "js-to-ts", rd, wd, str(wd), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(1.0, cfg["prices"]))
+    ctx.llm = FakeLLM()
+    judged = []
+
+    def judge(_c, _s, _uf, cands, _a, _l):
+        uid = next(iter(cands))
+        judged.append(uid)
+        # accepting the dependency breaks the already-accepted dependent once
+        broke = uid == "dep.js" and judged.count("use.js") == 1
+        return {uid: {"accepted": True, "reasons": [], "escapes": {},
+                      "collateral": {"use.js": {"reasons": ["use.ts:1 TS2345: boom"], "files": {"use.ts": "old"}}}
+                      if broke else {}}}
+
+    pack = types.SimpleNamespace(
+        ESCAPE_KEYS=[],
+        analyze=lambda _c: {"files": ["dep.js", "use.js"], "edges": {"use.js": ["dep.js"], "dep.js": []},
+                            "loc": {"dep.js": 1, "use.js": 1}, "total_loc": 2, "cycles": []},
+        setup=lambda _c: {},
+        worker_prompt=lambda _c, _s, fs, retry, _d: ("sys", json.dumps(retry)),
+        parse_worker_output=lambda text, exp, prev, outcomes=None: ({f.replace(".js", ".ts"): "x" for f in exp}, [], []),
+        judge=judge,
+        finalize=lambda _c, _s: {},
+    )
+    asyncio.run(graph.execute(ctx, pack))
+    assert judged[:2] == ["use.js", "dep.js"]          # the dependent did not wait for its import
+    assert judged[2] == "use.js"                        # ... and was reopened after the import broke it
+    retry = json.loads([u for k, u in calls if k == "use.js"][-1])
+    assert retry["previous"] == {"use.ts": "old"} and "boom" in retry["reasons"][0]
+    rep = json.loads((rd / "report.json").read_text())
+    assert rep["result"]["files_by_status"] == {"accepted": 2}

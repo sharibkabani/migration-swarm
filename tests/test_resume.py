@@ -37,6 +37,7 @@ def _calls_for(js):
 @pytest.mark.docker
 def test_resume_after_crash_does_not_redo_finished_work(tmp_path, monkeypatch):
     ctx = _setup_run(tmp_path, monkeypatch, "crash")
+    ctx.cfg["schedule"] = "deps"  # assertions below rely on import order
     pack = migrations.load("js-to-ts")
     real_judge = pack.judge
     state = {"crashed": False}
@@ -65,6 +66,7 @@ def test_resume_after_crash_does_not_redo_finished_work(tmp_path, monkeypatch):
 @pytest.mark.docker
 def test_resume_after_cancel_continues_to_completion(tmp_path, monkeypatch):
     ctx = _setup_run(tmp_path, monkeypatch, "cancel")
+    ctx.cfg["schedule"] = "deps"  # assertions below rely on import order
     pack = migrations.load("js-to-ts")
     original = FakeChat._answer
 

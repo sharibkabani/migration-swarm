@@ -68,7 +68,7 @@ def worker_prompt(ctx: RunContext, setup_info: dict, unit_files: list[str], retr
         files={f: ctx.git("show", f"{setup_info['setup_commit']}:{f}") + "\n" for f in unit_files},
         deps_dts=judge_mod.deps_declarations(ctx, deps),
         shared_types=shared.read_text() if shared.exists() else None,
-        dependents=dependents, retry=retry, degraded=degraded,
+        dependents=dependents, retry=retry, degraded=degraded, package_types=setup_info.get("package_types"),
         npm=({p: setup_info["npm_exports"].get(p, {"unresolved": True})
               for f in unit_files for p in a.file_externals.get(f, [])} if "npm_exports" in setup_info else None))
 

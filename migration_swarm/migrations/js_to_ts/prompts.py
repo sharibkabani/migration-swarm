@@ -82,7 +82,7 @@ def ts_name(js: str) -> str:
 
 def worker_messages(*, style: str, shared_path: str, files: dict[str, str], deps_dts: dict[str, str],
                     shared_types: str | None, dependents: list[str], retry: dict | None, degraded: bool,
-                    npm: dict[str, dict] | None = None) -> tuple[str, str]:
+                    npm: dict[str, dict] | None = None, package_types: dict | None = None) -> tuple[str, str]:
     system = WORKER_SYSTEM.format(module_rules=MODULE_RULES[style], shared_path=shared_path)
     parts = []
     targets = ", ".join(f"`{f}` -> `{ts_name(f)}`" for f in files)
@@ -102,6 +102,9 @@ def worker_messages(*, style: str, shared_path: str, files: dict[str, str], deps
                 lines.append(f"- {pkg}@{e.get('version')}: types: {', '.join(e['types'][:120]) or '(none)'}; "
                              f"values (classes here are also types): {', '.join(e['values'][:120]) or '(none)'}")
         parts.append("npm packages this code imports (installed version, exported names from their type declarations):\n" + "\n".join(lines))
+    if package_types:
+        parts.append(f"The package's hand-written public type declarations (`{package_types['path']}`). Where they "
+                     f"describe this code, use the same type names and signatures:\n```ts\n{package_types['text']}\n```")
     if shared_types:
         parts.append(f"Shared types file `{shared_path}` (import with `import type`):\n```ts\n{shared_types}\n```")
     if dependents:

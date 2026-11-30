@@ -76,6 +76,16 @@ def _has_bundled_types(workdir: Path, pkg: str) -> bool:
     return '"types"' in exports
 
 
+def package_types(workdir: Path, limit_chars: int = 40000) -> dict | None:
+    """The repo's own hand-written declarations (package.json types/typings): the intended public API."""
+    pj = json.loads((workdir / "package.json").read_text())
+    rel = pj.get("types") or pj.get("typings")
+    p = (workdir / rel).resolve() if isinstance(rel, str) else None
+    if not p or not p.is_file() or not p.is_relative_to(workdir.resolve()) or p.stat().st_size > limit_chars:
+        return None  # shortcut: skips declarations over limit_chars; summarize them if big repos need this
+    return {"path": str(p.relative_to(workdir.resolve())), "text": p.read_text()}
+
+
 def _types_name(pkg: str) -> str:
     return "@types/" + (pkg[1:].replace("/", "__") if pkg.startswith("@") else pkg)
 
@@ -234,6 +244,7 @@ def setup(ctx: RunContext, analysis: Analysis) -> dict:
         "baseline": baseline.to_json(), "gate": gate.to_json(), "node_major": node_major, "module_style": style,
         "tsconfig": tsconfig, "installed": installed, "protected": protected, "setup_commit": setup_commit,
         "shared_types_path": shared_types_path(ctx), "npm_exports": npm_exports,
+        "package_types": package_types(ctx.workdir),
     }
     if ctx.cfg.get("js_to_ts", {}).get("infer_from_usage", True):
         result = tools.run_tool(ctx.workdir, f"node /opt/msw/scripts/infer.mjs {shlex.quote(tsconfig)} /analysis.json",

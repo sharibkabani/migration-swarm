@@ -33,6 +33,7 @@ class Verdict:
     escapes: dict = field(default_factory=dict)
     escape_sites: list = field(default_factory=list)
     tests: str = ""
+    collateral: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -236,6 +237,15 @@ def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list
         if not v.accepted and any((ctx.workdir / ts_name(f)).exists() for f in unit_files[uid]):
             revert_unit(ctx, commit, unit_files[uid])
     accepted_now = [uid for uid, v in verdicts.items() if v.accepted]
+    if accepted_now and collateral:  # migrated files outside this round that now fail to type-check
+        source_of = {ts_name(f): f for fs in unit_files.values() for f in fs}
+        broken: dict[str, dict] = {}
+        for d in collateral:
+            if (js := source_of.get(d["file"])) and (ctx.workdir / d["file"]).exists():
+                b = broken.setdefault(js, {"reasons": [], "files": {d["file"]: (ctx.workdir / d["file"]).read_text()}})
+                b["reasons"].append(f"{d['file']}:{d['line']} TS{d['code']}: {d['message']}")
+        for uid in accepted_now:
+            verdicts[uid].collateral = broken
     if accepted_now:
         ctx.commit(f"migration-swarm: layer {layer}: accept {len(accepted_now)} units", "\n".join(sorted(accepted_now)),
                    paths=("-A", *ctx.repo.source_dirs))
