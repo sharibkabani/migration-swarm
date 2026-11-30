@@ -4,7 +4,9 @@ in memory), and check the drafts with the judge's static checks (strict tsc, esc
 from __future__ import annotations
 
 from migration_swarm.core.context import RunContext
-from migration_swarm.migrations.js_to_ts import judge as judge_mod, prompts
+from migration_swarm.migrations.js_to_ts import prompts
+# not `from ..js_to_ts import judge`: the package's `judge` attribute is its judge() hook, not this module
+from migration_swarm.migrations.js_to_ts.judge import revert_unit, static_verdicts, write_unit
 from migration_swarm.migrations.js_to_ts.prompts import ts_name
 
 SYSTEM = """You finish a migration from JavaScript to strict TypeScript that parallel workers could not complete. The other source files are already migrated and accepted: read them for their types, but you can only write the files you are assigned.
@@ -69,12 +71,12 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
         groups = {uid: unit_files[uid] for uid in residue}
         cands = {uid: {"files": {ts_name(f): drafts[ts_name(f)] for f in fs}} for uid, fs in groups.items()}
         for c in cands.values():
-            judge_mod.write_unit(ctx, c["files"])
+            write_unit(ctx, c["files"])
         try:
-            verdicts, collateral = judge_mod.static_verdicts(ctx, setup, groups, cands, set())
+            verdicts, collateral = static_verdicts(ctx, setup, groups, cands, set())
         finally:
             for fs in groups.values():
-                judge_mod.revert_unit(ctx, commit, fs)
+                revert_unit(ctx, commit, fs)
         reasons = [r for v in verdicts.values() for r in v.reasons]
         reasons += [f"(in an accepted file you broke) {d['file']}:{d['line']} TS{d['code']}: {d['message']}"
                     for d in collateral[:10]]

@@ -109,3 +109,53 @@ def test_end_to_end_with_mocked_llm(tmp_path, monkeypatch):
     branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=work, capture_output=True, text=True).stdout.strip()
     assert branch == "migration-swarm/e2e"
     assert (ctx.run_dir / "report.md").exists()
+
+
+@pytest.mark.docker
+def test_residue_fixer_finishes_a_unit_the_swarm_failed_with_the_real_pack_tools(tmp_path, monkeypatch):
+    from migration_swarm.core import fixer
+    from tests.test_fixer import Scripted
+
+    repo = tmp_path / "tinyrepo"
+    shutil.copytree(FIXTURE, repo, ignore=shutil.ignore_patterns("expected"))
+    for cmd in (["git", "init", "-q"], ["git", "add", "-A"],
+                ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]):
+        subprocess.run(cmd, cwd=repo, check=True)
+    monkeypatch.setattr(runs, "RUNS_DIR", tmp_path / "runs")
+    # the swarm never gets format.js right: every worker attempt has a type error (even degraded ones fail)
+    original = FakeChat._answer
+    monkeypatch.setattr(FakeChat, "_answer", lambda self, prompt: re.sub(
+        r"items: (readonly string\[\]|any)", "items: number", original(self, prompt)))
+    good = (FIXTURE / "expected" / "lib" / "format.ts").read_text()
+    seen = []
+    script = [
+        AIMessage(content="", tool_calls=[{"name": "read_file", "args": {"path": "lib/format.ts"}, "id": "1"}]),
+        AIMessage(content="", tool_calls=[{"name": "write_file", "args": {"path": "lib/format.ts", "content": good}, "id": "2"}]),
+        AIMessage(content="", tool_calls=[{"name": "check", "args": {}, "id": "3"}]),
+        AIMessage(content="done"),
+    ]
+
+    class Watch(Scripted):
+        def _generate(self, messages, stop=None, run_manager=None, **kw):
+            seen.append(messages[-1].content)
+            return super()._generate(messages, stop, run_manager, **kw)
+
+    monkeypatch.setattr(fixer.providers, "chat_model", lambda *a: Watch(script=script))
+
+    cfg = config.load(budget_usd=1.0, concurrency=4)
+    cfg["js_to_ts"] = {"install_types": False}
+    spec = RepoSpec(image="node:22-bookworm", install="mkdir -p node_modules", test="node --test",
+                    test_runner="node-test", source_dirs=["lib"], test_paths=["test"])
+    ctx = runs.create(str(repo), "js-to-ts", spec, cfg, run_id="fix")
+    FakeChat.calls = []
+    ctx.llm = LLM(cfg, ctx.meter, ctx.run_id, ctx.migration, factory=lambda *a: FakeChat())
+    asyncio.run(graph.execute(ctx, migrations.load("js-to-ts")))
+
+    report = json.loads((ctx.run_dir / "report.json").read_text())
+    by_path = {f["path"]: f for f in report["files"]}
+    assert by_path["lib/format.js"]["status"] == "accepted", by_path["lib/format.js"]
+    assert "rejected for" in seen[0]                    # the task carries the workers' rejection reasons
+    assert "items: number" in seen[1]                   # read_file returned the workers' last draft
+    assert seen[3] == "all static checks pass"          # check() ran the judge's static checks in Docker
+    assert report["final"]["tsc_errors"] == 0 and report["final"]["remaining_js"] == []
+    assert (ctx.workdir / "lib" / "format.ts").read_text() == good

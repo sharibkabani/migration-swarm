@@ -397,7 +397,12 @@ def build(ctx: RunContext, pack) -> StateGraph:
         status(phase="fixer")
         ctx.emit("phase", phase="fixer", detail=f"agent finishes {len(residue)} units the swarm could not")
         accepted = [uid for uid, u in state["units"].items() if u["status"] in ("accepted", "degraded")]
-        verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], residue, state["units"], accepted)
+        try:
+            verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], residue, state["units"], accepted)
+        except Exception as e:  # the fixer is a bonus pass: never lose the swarm's work to it
+            ctx.log(f"fixer: crashed, keeping the swarm's result: {type(e).__name__}: {e}")
+            ctx.emit("agent_done", agent="__fixer__", unit="residue", error=f"{type(e).__name__}: {e}"[:200])
+            return {}
         units = dict(state["units"])
         for uid, v in verdicts.items():
             u = units[uid]
