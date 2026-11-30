@@ -123,20 +123,13 @@ def write_unit(ctx: RunContext, files: dict[str, str]) -> None:
         (ctx.workdir / ts_path).write_text(content)
 
 
-def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list[str]],
-                candidates: dict[str, dict], accepted_units: list[str], layer: int) -> dict[str, Verdict]:
-    """candidates: uid -> {"files": {ts_path: content}, "degraded": bool}. unit_files: uid -> original .js paths."""
-    commit = setup_info["setup_commit"]
+def static_verdicts(ctx: RunContext, setup_info: dict, units: dict[str, list[str]], candidates: dict[str, dict],
+                    lifted_degraded: set[str]) -> tuple[dict[str, Verdict], list[dict]]:
+    """Strict tsc, escape scan and emitted-JS drift for candidates already written to the tree (no tests).
+    Also returns collateral diagnostics: errors in other migrated files."""
     cfg_budgets = ctx.cfg["escape_budgets"]
-    lifted_degraded = set(ctx.cfg["degraded_lifts"])
-    baseline = TestResult(**{k: v for k, v in setup_info["baseline"].items()})
     verdicts: dict[str, Verdict] = {}
-
-    for uid in candidates:
-        revert_unit(ctx, commit, unit_files[uid])
-    for uid, cand in candidates.items():
-        write_unit(ctx, cand["files"])
-
+    unit_files = units
     ts_files = [ts_name(f) for uid in candidates for f in unit_files[uid]]
     js_files = [f for uid in candidates for f in unit_files[uid]]
     ctx.emit("judge_step", step="typecheck", detail=f"strict tsc + escape scan on {len(ts_files)} files")
@@ -161,6 +154,25 @@ def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list
         verdicts[uid] = decide(unit_files=files_ts, diagnostics=diags, escapes=res["escapes"], drifts=drifts,
                                budgets=cfg_budgets, lifted=lifted_degraded if cand.get("degraded") else set(),
                                sources=cand["files"])
+    return verdicts, collateral
+
+
+def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list[str]],
+                candidates: dict[str, dict], accepted_units: list[str], layer: int) -> dict[str, Verdict]:
+    """candidates: uid -> {"files": {ts_path: content}, "degraded": bool}. unit_files: uid -> original .js paths."""
+    commit = setup_info["setup_commit"]
+    lifted_degraded = set(ctx.cfg["degraded_lifts"])
+    baseline = TestResult(**{k: v for k, v in setup_info["baseline"].items()})
+    verdicts: dict[str, Verdict] = {}
+
+    for uid in candidates:
+        revert_unit(ctx, commit, unit_files[uid])
+    for uid, cand in candidates.items():
+        write_unit(ctx, cand["files"])
+
+    static, collateral = static_verdicts(ctx, setup_info, {uid: unit_files[uid] for uid in candidates}, candidates,
+                                         lifted_degraded)
+    verdicts.update(static)
 
     # Statically rejected units go back to their original .js now, so the test tree is consistent.
     for uid, v in verdicts.items():

@@ -1,0 +1,70 @@
+"""Core residue fixer: a tool-using agent finishes failed units; its drafts are judged like any candidate."""
+
+import asyncio
+import json
+import types
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+
+from migration_swarm.core import config, fixer
+from migration_swarm.core.budget import CostMeter
+from migration_swarm.core.context import RepoSpec, RunContext
+
+
+class Scripted(BaseChatModel):
+    script: list
+
+    @property
+    def _llm_type(self) -> str:
+        return "scripted"
+
+    def bind_tools(self, tools, **kw):
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kw):
+        msg = self.script.pop(0)
+        msg.usage_metadata = {"input_tokens": 1000, "output_tokens": 100, "total_tokens": 1100}
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+
+def test_fixer_runs_pack_tools_meters_spend_and_judges_the_drafts(tmp_path):
+    cfg = config.load(budget_usd=2.0)
+    ctx = RunContext("fx", "js-to-ts", tmp_path, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(2.0, cfg["prices"]))
+    ctx.llm = types.SimpleNamespace(model_for=lambda role: "anthropic:claude-sonnet-5-5", backend="api")
+    drafts, judged = {}, {}
+
+    def write_file(path: str, content: str) -> str:
+        """Write a draft."""
+        drafts[path] = content
+        return "ok"
+
+    def check() -> str:
+        """Check drafts."""
+        return "all static checks pass" if drafts else "nothing written"
+
+    pack = types.SimpleNamespace(
+        fixer=lambda c, s, uf, residue, units: ("sys", "fix " + ", ".join(residue), [write_file, check],
+                                                lambda: {u: {"files": dict(drafts)} for u in residue}),
+        judge=lambda c, s, uf, cands, acc, layer: judged.update(cands) or
+                                                   {u: {"accepted": True, "reasons": [], "escapes": {}} for u in cands})
+    chat = Scripted(script=[
+        AIMessage(content="", tool_calls=[{"name": "write_file", "args": {"path": "a.ts", "content": "x"}, "id": "1"}]),
+        AIMessage(content="", tool_calls=[{"name": "check", "args": {}, "id": "2"}]),
+        AIMessage(content="done"),
+    ])
+    out = asyncio.run(fixer.run(ctx, pack, {}, {"a.js": ["a.js"]}, ["a.js"], {}, [], chat=chat))
+    assert out == {"a.js": {"accepted": True, "reasons": [], "escapes": {}}}
+    assert judged == {"a.js": {"files": {"a.ts": "x"}}}
+    assert ctx.meter.calls == 3 and ctx.meter.spent_usd > 0
+
+
+def test_fixer_skips_when_budget_is_nearly_spent(tmp_path):
+    cfg = config.load(budget_usd=0.2)
+    ctx = RunContext("fx", "js-to-ts", tmp_path, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(0.2, cfg["prices"]))
+    ctx.llm = types.SimpleNamespace(model_for=lambda role: "x", backend="api")
+    pack = types.SimpleNamespace(fixer=lambda *a: (_ for _ in ()).throw(AssertionError("should not run")))
+    assert asyncio.run(fixer.run(ctx, pack, {}, {}, ["a.js"], {}, [], chat=object())) == {}

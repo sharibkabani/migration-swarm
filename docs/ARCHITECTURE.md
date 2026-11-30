@@ -354,3 +354,10 @@ These are core mechanisms, usable by any migration pack.
   repo's shipped `.d.ts`. A rejected contract is retried once; if it is rejected again, workers start without it.
 - **Prompt caching across retries.** A pack's `worker_prompt` may return the user prompt as `[stable, rest]`.
   The stable prefix gets a cache breakpoint, so retries on the same model reuse it.
+- **Residue fixer** (`core/fixer.py`, optional pack hook `fixer`). Units still failed after the swarm go to one
+  tool-using agent on the strong model, built with LangChain `create_agent`, so it works with any provider. The
+  loop runs on the host, so keys never enter a container. The pack gives it narrow tools: js-to-ts provides
+  `read_file`, `write_file`/`edit_file` (assigned files only, kept in memory) and `check` (the judge's static
+  checks in Docker). It starts from the workers' last drafts and their rejection reasons. Its drafts are judged
+  like any candidate, tests included. Spend is metered and capped by `fixer.max_usd`; steps by `fixer.max_steps`.
+  Anthropic prompt caching covers the growing conversation.

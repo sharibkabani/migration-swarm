@@ -26,7 +26,7 @@ from langgraph.graph import END, START, StateGraph
 
 from migration_swarm.core import planner, report as report_mod, runs
 from migration_swarm.core.budget import BudgetExceeded, TokenCapExceeded
-from migration_swarm.core import plansummary
+from migration_swarm.core import fixer, plansummary
 from migration_swarm.core.plan_llm import PlanLimitReached
 from migration_swarm.core.context import RunContext
 
@@ -388,6 +388,28 @@ def build(ctx: RunContext, pack) -> StateGraph:
             raise
         return {"units": units, "steward_log": steward_log, "stop_reason": stop["reason"]}
 
+    async def fixer_node(state: RunState) -> dict:
+        """Optional: one tool-using agent on the strong model finishes the units the swarm left failed."""
+        residue = [uid for uid, u in state["units"].items() if u["status"] == "failed"]
+        if state.get("stop_reason") or not residue or not getattr(pack, "fixer", None) \
+                or not (cfg.get("fixer") or {}).get("enabled", True):
+            return {}
+        status(phase="fixer")
+        ctx.emit("phase", phase="fixer", detail=f"agent finishes {len(residue)} units the swarm could not")
+        accepted = [uid for uid, u in state["units"].items() if u["status"] in ("accepted", "degraded")]
+        verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], residue, state["units"], accepted)
+        units = dict(state["units"])
+        for uid, v in verdicts.items():
+            u = units[uid]
+            units[uid] = {**u, "status": "accepted" if v["accepted"] else "failed", "attempts": u["attempts"] + 1,
+                          "model": "fixer" if v["accepted"] else u.get("model"), "escapes": v["escapes"],
+                          "history": [*u["history"], {"attempt": u["attempts"], "model": "fixer",
+                                                      "reasons": v["reasons"], "escapes": v["escapes"]}]}
+            ctx.emit("verdict", unit=uid, files=state["unit_files"][uid], attempt=u["attempts"] + 1,
+                     status=units[uid]["status"], reasons=v["reasons"][:3])
+        (ctx.run_dir / "units.json").write_text(json.dumps(units))
+        return {"units": units}
+
     def finalize_node(state: RunState) -> dict:
         status(phase="finalize")
         if state.get("stop_reason") == "setup_failed":
@@ -408,6 +430,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
     g.add_node("setup", setup_node)
     g.add_node("contract", contract_node)
     g.add_node("migrate", migrate_node)
+    g.add_node("fixer", fixer_node)
     g.add_node("finalize", finalize_node)
     g.add_node("report", report_node)
     g.add_edge(START, "analyze")
@@ -415,7 +438,8 @@ def build(ctx: RunContext, pack) -> StateGraph:
     g.add_edge("plan", "setup")
     g.add_conditional_edges("setup", lambda s: "finalize" if s.get("stop_reason") else "contract", ["finalize", "contract"])
     g.add_conditional_edges("contract", lambda s: "finalize" if s.get("stop_reason") else "migrate", ["finalize", "migrate"])
-    g.add_edge("migrate", "finalize")
+    g.add_edge("migrate", "fixer")
+    g.add_edge("fixer", "finalize")
     g.add_edge("finalize", "report")
     g.add_edge("report", END)
     return g

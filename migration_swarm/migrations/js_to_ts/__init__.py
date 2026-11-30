@@ -109,6 +109,9 @@ def apply_steward(ctx: RunContext, setup_info: dict, text: str) -> list[str]:
 apply_contract = apply_steward  # the contract is checked like any steward edit
 
 
+from migration_swarm.migrations.js_to_ts.fixer import fixer  # noqa: E402,F401  (core residue fixer hook)
+
+
 def finalize(ctx: RunContext, setup_info: dict) -> dict:
     return finalize_mod.finalize(ctx, setup_info, _analysis(ctx))
 
