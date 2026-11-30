@@ -336,3 +336,21 @@ its rejection reasons and subsequent delivery failures. In `events.jsonl`, worke
 `agent_done.output_by_file` records how each file was returned, and `unit_start` records the
 last dependency to finish, dependency wait and worker-slot wait for this scheduling session.
 The report ranks units by cumulative model-call time. These times overlap across workers.
+
+## 12. Optimistic scheduling, repairs, and the up-front contract (2026-11-29)
+
+These are core mechanisms, usable by any migration pack.
+
+- **Optimistic scheduling** (`schedule: optimistic`, default). Every unit starts at once against its imports'
+  *current* interfaces (for js-to-ts: declarations TypeScript infers from the original JS) instead of waiting for
+  them. When an acceptance breaks units accepted earlier, the pack's verdict lists them under `collateral`
+  (`{source path: {reasons, files}}`). The core reopens each one with those errors and its accepted text to edit.
+  A unit that has used up its ladder gets up to `max_repairs` escalation attempts. `schedule: deps` restores
+  waiting for imports. On cheerio this cut wall time from ~1,200 s to 684 s.
+- **Contract step** (optional pack hooks `contract_prompt(ctx, setup)` and `apply_contract(ctx, setup, text)`).
+  It runs between setup and migrate. The steward model designs the cross-unit contract once, so cheap parallel
+  workers agree on shared types. This is the skeleton-first idea from C→Rust work (EvoC2Rust, ORBIT). js-to-ts
+  writes the shared types file from every module's inferred declarations, the npm packages' type names, and the
+  repo's shipped `.d.ts`. A rejected contract is retried once; if it is rejected again, workers start without it.
+- **Prompt caching across retries.** A pack's `worker_prompt` may return the user prompt as `[stable, rest]`.
+  The stable prefix gets a cache breakpoint, so retries on the same model reuse it.

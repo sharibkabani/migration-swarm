@@ -91,11 +91,22 @@ def steward_prompt(ctx: RunContext, setup_info: dict, requests: list[dict], retr
                                     requests=requests, retry_reasons=retry_reasons)
 
 
+def contract_prompt(ctx: RunContext, setup_info: dict) -> tuple[str, str]:
+    """Shared types designed up front by the strong model, so parallel workers agree on cross-file types."""
+    a = _analysis(ctx)
+    return prompts.contract_messages(path=setup_info["shared_types_path"],
+                                     declarations=judge_mod.deps_declarations(ctx, a.files, limit_chars=80000),
+                                     npm=setup_info.get("npm_exports"), package_types=setup_info.get("package_types"))
+
+
 def apply_steward(ctx: RunContext, setup_info: dict, text: str) -> list[str]:
     content = prompts.parse_steward_output(text, setup_info["shared_types_path"])
     if content is None:
         return ["no ```ts block in the reply"]
     return judge_mod.judge_steward(ctx, setup_info, content)
+
+
+apply_contract = apply_steward  # the contract is checked like any steward edit
 
 
 def finalize(ctx: RunContext, setup_info: dict) -> dict:

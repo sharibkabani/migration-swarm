@@ -237,6 +237,33 @@ def build(ctx: RunContext, pack) -> StateGraph:
             ctx.emit("steward", requests=len(reqs), rejected=(reasons or [])[:3])
         return log, None
 
+    async def contract_node(state: RunState) -> dict:
+        """Optional pack step: the strong (steward) model designs the cross-unit contract (e.g. shared types)
+        once, before the cheap workers start in parallel, so they agree on the types they share."""
+        if not getattr(pack, "contract_prompt", None) or not cfg.get("contract", True):
+            return {}
+        setup = state["setup"]
+        status(phase="contract")
+        ctx.emit("phase", phase="contract", detail="strong model designs the shared contract")
+        ctx.emit("agent_start", agent="__contract__", role="steward", unit="shared contract", files=[],
+                 model=ctx.llm.model_for("steward"), attempt=0, degraded=False)
+        reasons: list[str] = []
+        for _ in range(2):
+            system, user = await asyncio.to_thread(pack.contract_prompt, ctx, setup)
+            if reasons:
+                user += "\n\nYour previous version was rejected:\n" + "\n".join(f"- {r}" for r in reasons)
+            try:
+                r = await ctx.llm.complete("steward", system, user, key="__contract__")
+            except BudgetExceeded as e:
+                ctx.emit("agent_done", agent="__contract__", unit="shared contract", error="budget")
+                return {"stop_reason": "plan_limit" if isinstance(e, PlanLimitReached) else "budget"}
+            reasons = await asyncio.to_thread(pack.apply_contract, ctx, setup, r.text)
+            if not reasons:
+                break
+        ctx.log("contract: " + ("written" if not reasons else f"rejected twice, workers start without it: {reasons[:3]}"))
+        ctx.emit("agent_done", agent="__contract__", unit="shared contract", error="rejected" if reasons else None)
+        return {}
+
     async def migrate_node(state: RunState) -> dict:
         setup, unit_files = state["setup"], state["unit_files"]
         setup_of["setup"] = setup
@@ -379,13 +406,15 @@ def build(ctx: RunContext, pack) -> StateGraph:
     g.add_node("analyze", analyze_node)
     g.add_node("plan", plan_node)
     g.add_node("setup", setup_node)
+    g.add_node("contract", contract_node)
     g.add_node("migrate", migrate_node)
     g.add_node("finalize", finalize_node)
     g.add_node("report", report_node)
     g.add_edge(START, "analyze")
     g.add_edge("analyze", "plan")
     g.add_edge("plan", "setup")
-    g.add_conditional_edges("setup", lambda s: "finalize" if s.get("stop_reason") else "migrate", ["finalize", "migrate"])
+    g.add_conditional_edges("setup", lambda s: "finalize" if s.get("stop_reason") else "contract", ["finalize", "contract"])
+    g.add_conditional_edges("contract", lambda s: "finalize" if s.get("stop_reason") else "migrate", ["finalize", "migrate"])
     g.add_edge("migrate", "finalize")
     g.add_edge("finalize", "report")
     g.add_edge("report", END)

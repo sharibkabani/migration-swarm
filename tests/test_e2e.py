@@ -43,7 +43,8 @@ class FakeChat(BaseChatModel):
             blocks.append(f"```ts\n// file: {ts}\n{body}```")
         if "lib/constants.js" in targets:
             blocks.append('```json\n{"shared_type_requests": [{"name": "Separator", "definition": "export type Separator = string;", "reason": "test"}]}\n```')
-        if not targets and "shared TypeScript type file" in prompt:  # steward
+        if not targets and ("shared TypeScript type file" in prompt  # steward
+                            or "You design the shared TypeScript types" in prompt):  # up-front contract
             path = re.search(r"// file: (\S+)", prompt).group(1)
             blocks.append(f"```ts\n// file: {path}\nexport type Separator = string;\n```")
         return "\n".join(blocks)
@@ -91,8 +92,9 @@ def test_end_to_end_with_mocked_llm(tmp_path, monkeypatch):
     assert fin["tsc_errors"] == 0 and fin["allow_js"] is False and fin["remaining_js"] == []
     assert fin["tests_match_baseline"] and fin["tests"]["passed"] == 3
     assert fin["protected_changed"] == []
-    # 5 units' first attempts... (4 units: cycle is one) + 1 retry + 1 steward call, all metered
-    assert report["cost"]["calls"] == len(FakeChat.calls) == 6
+    # 1 contract call + 4 units' first attempts (the cycle is one unit) + 1 retry + 1 steward call, all metered
+    assert report["cost"]["calls"] == len(FakeChat.calls) == 7
+    assert "declarations of: lib/constants.js" in FakeChat.calls[0]  # contract first, from every module
     assert report["cost"]["spent_usd"] > 0
     assert any("Compiler-inferred starting draft" in prompt and "// file: lib/format.ts" in prompt
                for prompt in FakeChat.calls)

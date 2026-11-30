@@ -76,6 +76,35 @@ Reply with exactly one block:
 ```"""
 
 
+CONTRACT_SYSTEM = """You design the shared TypeScript types for a JavaScript codebase that cheap worker models are about to migrate to strict TypeScript, one file each, in parallel. They will import your file, so cross-file types stay consistent (one name per concept, no two incompatible types for the same data).
+
+Write `{path}` with the domain types more than one module uses: the central data types (e.g. node/element/document types), option objects, callback and handler signatures, and the type of the main exported objects. Prefer re-exporting or aliasing the types the npm packages already declare (`export type {{ Node }} from "pkg"`, `export type X = import("pkg").Y`) over redefining them. Where the package ships hand-written declarations, follow their names and shapes. Keep it small: only types more than one module needs.
+
+Rules:
+- Only type-level declarations: `export interface`, `export type`, `import type`, `export type {{ ... }} from`. No runtime code.
+- Must compile under `strict: true` without `any`.
+
+Reply with exactly one block:
+```ts
+// file: {path}
+<complete file content>
+```"""
+
+
+def contract_messages(*, path: str, declarations: dict[str, str], npm: dict[str, dict] | None,
+                      package_types: dict | None) -> tuple[str, str]:
+    parts = ["Declarations of every module, as TypeScript infers them from the JavaScript (JSDoc included):"]
+    parts += [f"```ts\n// declarations of: {p}\n{d}\n```" for p, d in declarations.items()]
+    if npm:
+        parts.append("npm packages the code imports (exported type names):\n" + "\n".join(
+            f"- {p}: types: {', '.join(e.get('types', [])[:150]) or '(none)'}" for p, e in sorted(npm.items())
+            if not e.get("unresolved")))
+    if package_types:
+        parts.append(f"The package's hand-written public declarations (`{package_types['path']}`):\n```ts\n"
+                     f"{package_types['text']}\n```")
+    return CONTRACT_SYSTEM.format(path=path), "\n\n".join(parts)
+
+
 def ts_name(js: str) -> str:
     return re.sub(r"\.(c|m)?js$", lambda m: f".{m.group(1) or ''}ts", js)
 
