@@ -19,7 +19,8 @@ def test_unit_starts_when_its_imports_are_done_not_its_layer(tmp_path, monkeypat
     real = FakeChat._generate
 
     def slow_cycle(self, messages, stop=None, run_manager=None, **kw):
-        if "// file: lib/a.js\n" in messages[-1].content:  # the a<->b cycle is slow; format.js doesn't import it
+        last = messages[-1].content
+        if "// file: lib/a.js\n" in (last if isinstance(last, str) else "".join(b["text"] for b in last)):  # the a<->b cycle is slow; format.js doesn't import it
             time.sleep(8)
         return real(self, messages, stop, run_manager, **kw)
 

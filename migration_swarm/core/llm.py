@@ -65,13 +65,16 @@ class LLM:
     def model_for(self, role: str) -> str:
         return self.cfg["models"][role]
 
-    async def complete(self, role: str, system: str, user: str, *, key: str, model_role: str | None = None,
+    async def complete(self, role: str, system: str, user: str | list[str], *, key: str, model_role: str | None = None,
                        expected_output_chars: int | None = None) -> LLMResult:
         """role: agent role for tagging (worker/escalation/steward/planner); model_role picks the model.
 
         expected_output_chars sizes max_tokens to the job (room for thinking + ~3x the expected text),
         which keeps the worst-case budget reservation realistic. Capped by config max_output_tokens.
         """
+        # user may be [stable prefix, rest]: the prefix gets a cache breakpoint so retries reuse it
+        parts = [user] if isinstance(user, str) else [p for p in user if p]
+        user = "\n\n".join(parts)
         model_role = model_role or role
         model = self.model_for(model_role)
         max_out = int(self.cfg["max_output_tokens"])
@@ -86,7 +89,10 @@ class LLM:
         chat = self.factory(model, effort, max_out, int(self.cfg["api_max_retries"]))
         sys_msg = (SystemMessage(content=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}])
                    if providers.supports_cache_control(model) else SystemMessage(content=system))
-        messages = [sys_msg, HumanMessage(content=user)]
+        human = (HumanMessage(content=[{"type": "text", "text": parts[0], "cache_control": {"type": "ephemeral"}},
+                                       *({"type": "text", "text": p} for p in parts[1:])])
+                 if len(parts) > 1 and providers.supports_cache_control(model) else HumanMessage(content=user))
+        messages = [sys_msg, human]
         run_config = {
             "run_name": f"{role}:{key}",
             "tags": [f"run:{self.run_id}", f"migration:{self.migration}", f"role:{role}", f"file:{key}"],

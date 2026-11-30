@@ -130,3 +130,24 @@ def test_plan_call_turns_usage_limit_into_plan_rate_limited(monkeypatch):
     with pytest.raises(plan_llm.PlanRateLimited) as e:
         asyncio.run(plan_llm.plan_call("anthropic:claude-haiku-5-5", "medium", 9000, "s", "u"))
     assert e.value.resets_at == 1_900_000_000 and e.value.limit_type == "five_hour"
+
+
+def test_api_call_caches_the_stable_prompt_prefix():
+    from langchain_core.messages import AIMessageChunk
+
+    seen = []
+
+    class Chat:
+        async def astream(self, messages, config=None):
+            seen.append(messages)
+            yield AIMessageChunk(content="ok", usage_metadata={"input_tokens": 1, "output_tokens": 1, "total_tokens": 2})
+
+    cfg = config.load()
+    llm = LLM(cfg, CostMeter(budget_usd=1.0, prices=cfg["prices"], per_key_token_cap=10**9), "r", "js-to-ts",
+              factory=lambda *a: Chat())
+    asyncio.run(llm.complete("worker", "sys", ["stable source", "retry reasons"], key="a"))
+    blocks = seen[0][-1].content
+    assert blocks[0] == {"type": "text", "text": "stable source", "cache_control": {"type": "ephemeral"}}
+    assert blocks[1] == {"type": "text", "text": "retry reasons"}
+    asyncio.run(llm.complete("worker", "sys", ["only stable", ""], key="a"))
+    assert seen[1][-1].content == "only stable"

@@ -82,7 +82,7 @@ def ts_name(js: str) -> str:
 
 def worker_messages(*, style: str, shared_path: str, files: dict[str, str], deps_dts: dict[str, str],
                     shared_types: str | None, dependents: list[str], retry: dict | None, degraded: bool,
-                    npm: dict[str, dict] | None = None, package_types: dict | None = None) -> tuple[str, str]:
+                    npm: dict[str, dict] | None = None, package_types: dict | None = None) -> tuple[str, list[str]]:
     system = WORKER_SYSTEM.format(module_rules=MODULE_RULES[style], shared_path=shared_path)
     parts = []
     targets = ", ".join(f"`{f}` -> `{ts_name(f)}`" for f in files)
@@ -109,6 +109,7 @@ def worker_messages(*, style: str, shared_path: str, files: dict[str, str], deps
         parts.append(f"Shared types file `{shared_path}` (import with `import type`):\n```ts\n{shared_types}\n```")
     if dependents:
         parts.append("Modules that import this one (keep the exported API compatible): " + ", ".join(dependents[:30]))
+    stable = len(parts)  # everything above is the same on every attempt: cached across retries
     if retry:
         parts.append("Compiler-inferred starting draft. Finish the migration and address the diagnostics below."
                      if retry.get("inferred") else "Your previous attempt was REJECTED by the judge. Fix every problem below.")
@@ -119,7 +120,7 @@ def worker_messages(*, style: str, shared_path: str, files: dict[str, str], deps
     system += "\n\n" + (EDIT_FORMAT if retry and retry.get("previous") else FULL_FORMAT)
     if degraded:
         parts.append(DEGRADED_NOTE)
-    return system, "\n\n".join(parts)
+    return system, ["\n\n".join(parts[:stable]), "\n\n".join(parts[stable:])]
 
 
 def steward_messages(*, path: str, current: str | None, requests: list[dict], retry_reasons: list[str] | None) -> tuple[str, str]:

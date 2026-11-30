@@ -58,7 +58,7 @@ def setup(ctx: RunContext) -> dict:
     return setup_mod.setup(ctx, _analysis(ctx))
 
 
-def worker_prompt(ctx: RunContext, setup_info: dict, unit_files: list[str], retry: dict | None, degraded: bool) -> tuple[str, str]:
+def worker_prompt(ctx: RunContext, setup_info: dict, unit_files: list[str], retry: dict | None, degraded: bool) -> tuple[str, list[str]]:
     a = _analysis(ctx)
     deps = sorted({d for f in unit_files for d in a.edges.get(f, []) if d not in unit_files})
     dependents = sorted({f for f, ds in a.edges.items() for d in ds if d in unit_files and f not in unit_files})

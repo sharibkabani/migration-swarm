@@ -50,7 +50,8 @@ class FakeChat(BaseChatModel):
 
     def _generate(self, messages, stop=None, run_manager=None, **kw):
         system = messages[0].content[0]["text"] if isinstance(messages[0].content, list) else messages[0].content
-        prompt = system + "\n" + messages[-1].content
+        last = messages[-1].content
+        prompt = system + "\n" + (last if isinstance(last, str) else "\n\n".join(b["text"] for b in last))
         FakeChat.calls.append(prompt)
         msg = AIMessage(content=self._answer(prompt), response_metadata={"stop_reason": "end_turn"},
                         usage_metadata={"input_tokens": 1000, "output_tokens": 200, "total_tokens": 1200,
