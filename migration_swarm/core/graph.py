@@ -57,6 +57,11 @@ def ladder(attempt: int, n: int) -> tuple[str, bool] | None:
     return None
 
 
+def rung(u: dict) -> int:
+    """Position on the ladder: attempts made, minus rungs given back to repair a unit a later acceptance broke."""
+    return u["attempts"] - u.get("rewind", 0)
+
+
 def retry_context(history: list[dict], seed: dict | None = None) -> dict | None:
     if not history:
         return seed
@@ -195,7 +200,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
                 # files this acceptance broke elsewhere: {source path: {"reasons": [...], "files": {path: text}}}
                 u["_collateral"] = v.get("collateral") or {}
                 return u, requests
-        if u["status"] == "pending" and ladder(u["attempts"], n_retries) is None:
+        if u["status"] == "pending" and ladder(rung(u), n_retries) is None:
             u["status"] = "failed"
             ctx.log(f"unit {uid}: failed after {u['attempts']} attempts; left as JavaScript")
         ctx.emit("verdict", unit=uid, files=unit_files[uid], attempt=u["attempts"],
@@ -270,13 +275,16 @@ def build(ctx: RunContext, pack) -> StateGraph:
 
         def reopen(collateral: dict, by: str) -> None:
             """Optimistic mode: an accepted unit broken by a later acceptance gets another attempt (edits on its
-            accepted text, with the new errors). Without a ladder step left it stays accepted and finalize reports it."""
+            accepted text, with the new errors). A unit with no ladder step left gets up to max_repairs more
+            escalation attempts; past that it stays accepted and finalize reports the errors."""
             for uid in {file_unit[f] for f in collateral if f in file_unit} - {by}:
                 u = units[uid]
-                if u["status"] not in ("accepted", "degraded") or ladder(u["attempts"], n_retries) is None:
+                if u["status"] not in ("accepted", "degraded") or u.get("repairs", 0) >= int(cfg.get("max_repairs", 2)):
                     continue
+                back = rung(u) - (n_retries + 1) if ladder(rung(u), n_retries) is None else 0  # -> escalation rung
                 fs = [f for f in unit_files[uid] if f in collateral]
-                units[uid] = {**u, "status": "pending", "history": [*u["history"], {
+                units[uid] = {**u, "status": "pending", "repairs": u.get("repairs", 0) + 1,
+                              "rewind": u.get("rewind", 0) + back, "history": [*u["history"], {
                     "attempt": u["attempts"], "model": "collateral", "reasons": [r for f in fs for r in collateral[f]["reasons"]],
                     "output_files": {p: t for f in fs for p, t in collateral[f]["files"].items()}}]}
                 status_of[uid] = "pending"
@@ -305,7 +313,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
                     for f in unit_files[uid]:
                         seed["previous"].update(drafts[f]["files"])
                         seed["reasons"].extend(drafts[f]["reasons"])
-                while not stop["reason"] and u["status"] == "pending" and (step := ladder(u["attempts"], n_retries)):
+                while not stop["reason"] and u["status"] == "pending" and (step := ladder(rung(u), n_retries)):
                     if u["attempts"] == 0 and seed and not seed["reasons"]:
                         c = {"files": seed["previous"], "problems": [], "requests": [], "model": "deterministic",
                              "cost": 0.0, "attempt": 0, "degraded": False}

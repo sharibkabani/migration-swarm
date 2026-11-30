@@ -92,3 +92,56 @@ def test_optimistic_starts_dependents_at_once_and_reopens_what_a_later_acceptanc
     assert retry["previous"] == {"use.ts": "old"} and "boom" in retry["reasons"][0]
     rep = json.loads((rd / "report.json").read_text())
     assert rep["result"]["files_by_status"] == {"accepted": 2}
+
+
+def test_optimistic_repairs_a_unit_that_had_used_up_its_ladder(tmp_path):
+    import types
+    from migration_swarm.core import config
+    from migration_swarm.core.budget import CostMeter
+    from migration_swarm.core.context import RepoSpec, RunContext
+
+    roles = []
+
+    class FakeLLM:
+        def model_for(self, role):
+            return f"fake:{role}"
+
+        async def complete(self, role, system, user, *, key, model_role=None, **_):
+            if key == "use.js":
+                roles.append(model_role)
+            await asyncio.sleep(0.02 if key == "use.js" else 1.0)
+            return types.SimpleNamespace(text="", stop_reason="end_turn", cost_usd=0.0, model=f"fake:{model_role}",
+                                         usage=types.SimpleNamespace(prompt_tokens=1, output_tokens=1))
+
+    rd, wd = tmp_path / "run", tmp_path / "work"
+    rd.mkdir(); wd.mkdir()
+    cfg = config.load(budget_usd=1.0, concurrency=4)
+    n = cfg["retries_before_escalation"]
+    ctx = RunContext("rep", "js-to-ts", rd, wd, str(wd), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(1.0, cfg["prices"]))
+    ctx.llm = FakeLLM()
+    seen = {"use.js": 0}
+
+    def judge(_c, _s, _uf, cands, _a, _l):
+        uid = next(iter(cands))
+        if uid == "use.js":
+            seen[uid] += 1
+            return {uid: {"accepted": seen[uid] >= n + 3, "reasons": ["no"], "escapes": {}}}  # accepted on its last rung
+        return {uid: {"accepted": True, "reasons": [], "escapes": {},
+                      "collateral": {"use.js": {"reasons": ["use.ts:1 TS2345: boom"], "files": {"use.ts": "old"}}}}}
+
+    pack = types.SimpleNamespace(
+        ESCAPE_KEYS=[],
+        analyze=lambda _c: {"files": ["dep.js", "use.js"], "edges": {"use.js": ["dep.js"], "dep.js": []},
+                            "loc": {"dep.js": 1, "use.js": 1}, "total_loc": 2, "cycles": []},
+        setup=lambda _c: {},
+        worker_prompt=lambda _c, _s, fs, retry, _d: ("sys", json.dumps(retry)),
+        parse_worker_output=lambda text, exp, prev, outcomes=None: ({f.replace(".js", ".ts"): "x" for f in exp}, [], []),
+        judge=judge,
+        finalize=lambda _c, _s: {},
+    )
+    asyncio.run(graph.execute(ctx, pack))
+    assert roles[: n + 3] == ["worker"] * (n + 1) + ["escalation"] * 2
+    assert roles[n + 3] == "escalation"   # the repair after dep.js broke it uses the escalation rung
+    units = json.loads((rd / "units.json").read_text())
+    assert units["use.js"]["repairs"] == 1 and units["use.js"]["status"] in ("accepted", "degraded")
