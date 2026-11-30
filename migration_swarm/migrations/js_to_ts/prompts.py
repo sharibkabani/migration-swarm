@@ -167,24 +167,44 @@ HEADER = re.compile(r"^\s*//\s*file:\s*(\S+)\s*\n")
 EDIT = re.compile(r"^<<<<<<< SEARCH[ \t]+(\S+)[ \t]*\n(.*?)^=======[ \t]*\n(.*?)^>>>>>>> REPLACE[ \t]*$", re.S | re.M)
 
 
+def _fuzzy_span(text: str, search: str) -> tuple[int, int] | None:
+    """Unique run of whole lines equal to `search` ignoring each line's leading/trailing whitespace -> char span."""
+    want = [ln.strip() for ln in search.strip("\n").split("\n")]
+    lines = text.split("\n")
+    starts = [0]
+    for ln in lines:
+        starts.append(starts[-1] + len(ln) + 1)
+    hits = [i for i in range(len(lines) - len(want) + 1) if [ln.strip() for ln in lines[i:i + len(want)]] == want]
+    if len(hits) != 1:
+        return None
+    i = hits[0]
+    return starts[i], starts[i + len(want)] - 1
+
+
 def apply_edits(text: str, previous: dict[str, str], problems: list[str]) -> dict[str, str]:
-    """Apply SEARCH/REPLACE blocks to the previous attempt. Any edit that doesn't apply cleanly is a problem
-    and drops its file (a half-applied file would be judged as if it were the model's intent)."""
+    """Apply SEARCH/REPLACE blocks to the previous attempt (exact match, else a unique whitespace-insensitive
+    line match). Edits that don't apply are reported; a file keeps the edits that did apply and is judged as is,
+    and is dropped only if none of its edits applied."""
     out = dict(previous)
-    bad: set[str] = set()
+    failed: set[str] = set()
+    applied: set[str] = set()
     for n, (path, search, replace) in enumerate(EDIT.findall(text), 1):
         if path not in out:
             problems.append(f"edit {n}: `{path}` is not one of your files ({', '.join(out)})")
             continue
         hits = out[path].count(search) if search.strip() else 0
-        if hits != 1:
+        if hits == 1:
+            out[path] = out[path].replace(search, replace, 1)
+        elif hits == 0 and search.strip() and (span := _fuzzy_span(out[path], search)):
+            out[path] = out[path][:span[0]] + replace.rstrip("\n") + out[path][span[1]:]
+        else:
             what = "is empty" if not search.strip() else "was not found in" if hits == 0 else f"matches {hits} places in"
-            problems.append(f"edit {n} for `{path}`: the SEARCH text {what} your previous attempt "
-                            f"(first line: `{search.splitlines()[0][:100] if search.strip() else ''}`)")
-            bad.add(path)
+            problems.append(f"edit {n} for `{path}`: the SEARCH text {what} your previous attempt, so it was not "
+                            f"applied (first line: `{search.splitlines()[0][:100] if search.strip() else ''}`)")
+            failed.add(path)
             continue
-        out[path] = out[path].replace(search, replace, 1)
-    return {p: c for p, c in out.items() if p not in bad}
+        applied.add(path)
+    return {p: c for p, c in out.items() if p not in failed - applied}
 
 
 def parse_worker_output(text: str, expected: list[str], previous: dict[str, str] | None = None,

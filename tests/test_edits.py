@@ -131,3 +131,12 @@ def test_deterministic_zero_error_draft_skips_llm_or_falls_back_on_rejection(tmp
     assert len(ctx_fb.llm.calls) == 1
     assert "drift" in ctx_fb.llm.calls[0][1]
     assert rep_fb["result"]["files_by_status"] == {"accepted": 1}
+
+
+def test_edit_matches_despite_indentation_drift_and_partial_edits_are_kept():
+    prev = {"lib/a.ts": "function f(x) {\n    if (x) {\n        return x.y;\n    }\n}\n"}
+    text = (edit("lib/a.ts", "  if (x) {\n      return x.y;\n", "    if (x) {\n        return x.y as number;\n")
+            + edit("lib/a.ts", "absent\n", "nope\n"))
+    files, _, problems = parse_worker_output(text, ["lib/a.js"], prev)
+    assert files["lib/a.ts"] == "function f(x) {\n    if (x) {\n        return x.y as number;\n    }\n}\n"
+    assert len(problems) == 1 and "edit 2" in problems[0] and "not applied" in problems[0]
