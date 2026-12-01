@@ -46,10 +46,13 @@ class RunState(TypedDict, total=False):
     started_at: float
 
 
-def ladder(attempt: int, n: int) -> tuple[str, bool] | None:
-    """(model_role, degraded) for an attempt index, or None when the unit has exhausted the ladder."""
+def ladder(attempt: int, n: int, escalate: bool = True) -> tuple[str, bool] | None:
+    """(model_role, degraded) for an attempt index, or None when the unit has exhausted the ladder.
+    escalate=False: worker rungs only (a tail agent finishes what the workers cannot)."""
     if attempt <= n:
         return "worker", False
+    if not escalate:
+        return None
     if attempt == n + 1:
         return "escalation", False
     if attempt == n + 2:
@@ -79,6 +82,12 @@ def retry_context(history: list[dict], seed: dict | None = None) -> dict | None:
 def build(ctx: RunContext, pack) -> StateGraph:
     cfg = ctx.cfg
     n_retries = int(cfg["retries_before_escalation"])
+    # With a tail agent available, units the cheap workers cannot finish go to it instead of one-shot
+    # escalations (measured: most escalation replies were unusable, and they were ~80% of spend).
+    tail_agent = bool(getattr(pack, "fixer", None)) and (cfg.get("fixer") or {}).get("enabled", True) \
+        and getattr(ctx.llm, "backend", "api") == "api"
+    escalate = not tail_agent or bool((cfg.get("fixer") or {}).get("escalate_first", False))
+    last_rung = n_retries + (2 if escalate else 0)
 
     def status(**kw):
         runs.write_status(ctx, **kw)
@@ -203,7 +212,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
                 # files this acceptance broke elsewhere: {source path: {"reasons": [...], "files": {path: text}}}
                 u["_collateral"] = v.get("collateral") or {}
                 return u, requests
-        if u["status"] == "pending" and ladder(rung(u), n_retries) is None:
+        if u["status"] == "pending" and ladder(rung(u), n_retries, escalate) is None:
             u["status"] = "failed"
             ctx.log(f"unit {uid}: failed after {u['attempts']} attempts; left as JavaScript")
         ctx.emit("verdict", unit=uid, files=unit_files[uid], attempt=u["attempts"],
@@ -311,7 +320,8 @@ def build(ctx: RunContext, pack) -> StateGraph:
                 u = units[uid]
                 if u["status"] not in ("accepted", "degraded") or u.get("repairs", 0) >= int(cfg.get("max_repairs", 2)):
                     continue
-                back = rung(u) - (n_retries + 1) if ladder(rung(u), n_retries) is None else 0  # -> escalation rung
+                # out of rungs: step back to the strongest one (escalation if enabled, else the last worker rung)
+                back = rung(u) - min(n_retries + 1, last_rung) if ladder(rung(u), n_retries, escalate) is None else 0
                 fs = [f for f in unit_files[uid] if f in collateral]
                 units[uid] = {**u, "status": "pending", "repairs": u.get("repairs", 0) + 1,
                               "rewind": u.get("rewind", 0) + back, "history": [*u["history"], {
@@ -343,7 +353,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
                     for f in unit_files[uid]:
                         seed["previous"].update(drafts[f]["files"])
                         seed["reasons"].extend(drafts[f]["reasons"])
-                while not stop["reason"] and u["status"] == "pending" and (step := ladder(rung(u), n_retries)):
+                while not stop["reason"] and u["status"] == "pending" and (step := ladder(rung(u), n_retries, escalate)):
                     if u["attempts"] == 0 and seed and not seed["reasons"]:
                         c = {"files": seed["previous"], "problems": [], "requests": [], "model": "deterministic",
                              "cost": 0.0, "attempt": 0, "degraded": False}
@@ -409,7 +419,9 @@ def build(ctx: RunContext, pack) -> StateGraph:
         units = dict(state["units"])
         for uid, v in verdicts.items():
             u = units[uid]
-            units[uid] = {**u, "status": "accepted" if v["accepted"] else "failed", "attempts": u["attempts"] + 1,
+            was = u["status"]  # a previously accepted unit the agent edited keeps its status (it passed again)
+            units[uid] = {**u, "status": was if was in ("accepted", "degraded") else "accepted" if v["accepted"] else "failed",
+                          "attempts": u["attempts"] + 1,
                           "model": "fixer" if v["accepted"] else u.get("model"), "escapes": v["escapes"],
                           "history": [*u["history"], {"attempt": u["attempts"], "model": "fixer",
                                                       "reasons": v["reasons"], "escapes": v["escapes"]}]}

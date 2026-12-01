@@ -132,6 +132,9 @@ def test_residue_fixer_finishes_a_unit_the_swarm_failed_with_the_real_pack_tools
         AIMessage(content="", tool_calls=[{"name": "read_file", "args": {"path": "lib/format.ts"}, "id": "1"}]),
         AIMessage(content="", tool_calls=[{"name": "write_file", "args": {"path": "lib/format.ts", "content": good}, "id": "2"}]),
         AIMessage(content="", tool_calls=[{"name": "check", "args": {}, "id": "3"}]),
+        # the agent may also edit an already-accepted file; it is judged together with the residue
+        AIMessage(content="", tool_calls=[{"name": "edit_file", "args": {
+            "path": "lib/constants.ts", "search": "export = {", "replace": "export = { // tuned by the agent\n "}, "id": "4"}]),
         AIMessage(content="done"),
     ]
 
@@ -159,3 +162,5 @@ def test_residue_fixer_finishes_a_unit_the_swarm_failed_with_the_real_pack_tools
     assert seen[3] == "all static checks pass"          # check() ran the judge's static checks in Docker
     assert report["final"]["tsc_errors"] == 0 and report["final"]["remaining_js"] == []
     assert (ctx.workdir / "lib" / "format.ts").read_text() == good
+    assert "tuned by the agent" in (ctx.workdir / "lib" / "constants.ts").read_text()
+    assert by_path["lib/constants.js"]["status"] == "accepted"

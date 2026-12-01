@@ -1,5 +1,6 @@
-"""js-to-ts tools for the core residue fixer: read any repo file, write/edit only the residue .ts files (kept
-in memory), and check the drafts with the judge's static checks (strict tsc, escape budgets, runtime drift)."""
+"""js-to-ts tools for the core tail agent. The agent finishes the units the workers could not, and may edit any
+migrated file to make the whole project consistent. Edits stay in memory; check() writes them to the tree, runs
+the judge's static checks on every changed file plus the rest of the project, and puts the tree back."""
 
 from __future__ import annotations
 
@@ -9,84 +10,136 @@ from migration_swarm.migrations.js_to_ts import prompts
 from migration_swarm.migrations.js_to_ts.judge import revert_unit, static_verdicts, write_unit
 from migration_swarm.migrations.js_to_ts.prompts import ts_name
 
-SYSTEM = """You finish a migration from JavaScript to strict TypeScript that parallel workers could not complete. The other source files are already migrated and accepted: read them for their types, but you can only write the files you are assigned.
+SYSTEM = """You finish a migration from JavaScript to strict TypeScript. Cheap parallel workers converted most files; you get the files they could not finish, and you may also edit any already-converted .ts file when the fix belongs there (e.g. a type that other files need to see differently). Make the whole project pass.
 
-Rules (a deterministic judge checks every one):
-1. Only add types. Do not change logic, control flow, values, strings, error messages, export shapes or statement order; do not delete code; never rename identifiers or introduce new variables. The judge compares the emitted JavaScript with the original token by token.
+Rules (a deterministic judge checks every changed file, then runs the test suite):
+1. Only add or change types. Do not change logic, control flow, values, strings, error messages, export shapes or statement order; do not delete code; never rename identifiers or introduce new variables. The judge compares each file's emitted JavaScript with the original token by token.
 2. `strict: true` with zero errors. Forbidden: `any` (explicit or implicit), `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `as unknown as`. At most {as_cast} `as` casts and {nn} non-null `!` assertions per file.
 3. Module syntax:
 {module_rules}
-4. Shared types live in `{shared_path}` (read it; import with `import type`).
+4. Shared types live in `{shared_path}` (you may edit it: type declarations only).
 
-Tools: read_file(path), write_file(path, content) for a whole assigned file, edit_file(path, search, replace) to change one unique snippet of an assigned file, check() to run the judge's static checks on your drafts. Start from the drafts you are given, fix what check() reports, and stop when check() passes (the judge then runs the test suite). Work efficiently: prefer edit_file over rewriting whole files."""
+Tools:
+- read_file(path, start, end): numbered lines of a file (your draft for files you changed). `orig:<path.js>` reads the original JavaScript. Read only the ranges you need.
+- edit_file(path, search, replace): replace one unique snippet. write_file(path, content) replaces a whole file; use it only for small files.
+- check(): the judge's static checks on everything you changed, plus errors your changes cause elsewhere.
+Fix what check() reports and stop when it passes. Be economical: every tool result stays in your context."""
+
+READ_MAX_LINES = 300
 
 
 def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residue: list[str], units: dict):
-    targets = {ts_name(f): f for uid in residue for f in unit_files[uid]}
     commit = setup["setup_commit"]
-    drafts: dict[str, str] = {}
-    lines = [f"Assigned files: {', '.join(f'`{f}` -> `{t}`' for t, f in targets.items())}."]
+    source_of = {ts_name(f): f for fs in unit_files.values() for f in fs}
+    unit_of = {f: uid for uid, fs in unit_files.items() for f in fs}
+    migrated = {t for t, js in source_of.items()
+                if units[unit_of[js]]["status"] in ("accepted", "degraded") and (ctx.workdir / t).exists()}
+    targets = {ts_name(f) for uid in residue for f in unit_files[uid]}
+    shared = setup["shared_types_path"]
+    editable = migrated | targets | ({shared} if (ctx.workdir / shared).exists() else set())
+    base: dict[str, str] = {}      # text each editable file starts from (accepted text, or the workers' last draft)
+    drafts: dict[str, str] = {}    # the agent's changes
+    lines = []
     for uid in residue:
         hist = units[uid]["history"]
         last = next((h["output_files"] for h in reversed(hist) if h.get("output_files")), None) or {}
-        drafts.update({p: c for p, c in last.items() if p in targets})
-        reasons = (hist[-1]["reasons"] if hist else [])[:12]
-        lines.append(f"`{uid}`: the workers' last attempt was rejected for:\n" + "\n".join(f"- {r}" for r in reasons))
-    for t, js in targets.items():
-        if t not in drafts:  # no usable draft: start from the original source
-            drafts[t] = ctx.git("show", f"{commit}:{js}") + "\n"
-    lines.append("Your starting drafts are loaded; read them with read_file.")
+        for js in unit_files[uid]:
+            t = ts_name(js)
+            drafts[t] = base[t] = last.get(t) or ctx.git("show", f"{commit}:{js}") + "\n"
+        reasons = (hist[-1]["reasons"] if hist else [])[:10]
+        lines.append(f"`{uid}` (not converted; your draft starts from the workers' last attempt) was rejected for:\n"
+                     + "\n".join(f"- {r[:400]}" for r in reasons))
+    lines.insert(0, f"Files to finish: {', '.join(sorted(targets))}. Already converted (editable): "
+                    f"{', '.join(sorted(migrated)) or 'none'}.")
     root = ctx.workdir.resolve()
 
-    def read_file(path: str) -> str:
-        """Read a repository file (path relative to the repo root). Assigned files return your current draft."""
+    def current(path: str) -> str | None:
         if path in drafts:
             return drafts[path]
+        if path.startswith("orig:"):
+            try:
+                return ctx.git("show", f"{commit}:{path[5:]}")
+            except Exception:
+                return None
         p = (ctx.workdir / path).resolve()
-        if not p.is_relative_to(root) or not p.is_file():
+        return p.read_text(errors="replace") if p.is_relative_to(root) and p.is_file() else None
+
+    def read_file(path: str, start: int = 1, end: int | None = None) -> str:
+        """Numbered lines start..end (1-based, inclusive) of a repo file; at most 300 lines per call."""
+        text = current(path)
+        if text is None:
             return f"no such file: {path}"
-        return p.read_text(errors="replace")[:120000]
+        rows = text.split("\n")
+        start = max(start, 1)
+        end = min(end or len(rows), len(rows), start + READ_MAX_LINES - 1)
+        out = "\n".join(f"{i:5} {rows[i - 1]}" for i in range(start, end + 1))
+        return out + (f"\n... ({len(rows)} lines total)" if end < len(rows) else "")
+
+    def _set(path: str, text: str) -> None:
+        if path not in base:
+            base[path] = current(path) or ""
+        drafts[path] = text if text.endswith("\n") else text + "\n"
 
     def write_file(path: str, content: str) -> str:
-        """Replace the whole content of one of your assigned .ts files."""
-        if path not in targets:
-            return f"refused: you may only write {', '.join(targets)}"
-        drafts[path] = content if content.endswith("\n") else content + "\n"
+        """Replace the whole content of an editable .ts file."""
+        if path not in editable:
+            return f"refused: `{path}` is not an editable file (the files to finish and converted .ts files)"
+        _set(path, content)
         return "written; run check()"
 
     def edit_file(path: str, search: str, replace: str) -> str:
-        """Replace one unique occurrence of `search` in an assigned file with `replace`."""
-        if path not in targets:
-            return f"refused: you may only edit {', '.join(targets)}"
-        problems: list[str] = []
+        """Replace one unique occurrence of `search` in an editable .ts file with `replace`."""
+        if path not in editable:
+            return f"refused: `{path}` is not an editable file"
+        text = current(path) or ""
+        hits = text.count(search) if search else 0
+        if hits == 1:  # exact snippet (may be part of a line)
+            _set(path, text.replace(search, replace, 1))
+            return "edited; run check()"
+        if hits > 1:
+            return f"`search` matches {hits} places; include more surrounding text"
+        problems: list[str] = []  # fall back to a whitespace-insensitive whole-line match
         block = f"<<<<<<< SEARCH {path}\n{search.rstrip(chr(10))}\n=======\n{replace.rstrip(chr(10))}\n>>>>>>> REPLACE\n"
-        out = prompts.apply_edits(block, {path: drafts[path]}, problems)
+        out = prompts.apply_edits(block, {path: text}, problems)
         if problems:
             return problems[0]
-        drafts[path] = out[path]
+        _set(path, out[path])
         return "edited; run check()"
 
+    def changed_units() -> dict[str, dict]:
+        """uid -> candidate for every unit whose files the agent changed (residue units always)."""
+        uids = set(residue) | {unit_of[source_of[t]] for t in drafts if t in source_of and drafts[t] != base.get(t)}
+        return {uid: {"files": {ts_name(f): drafts.get(ts_name(f)) or current(ts_name(f)) or "" for f in unit_files[uid]},
+                      "degraded": False} for uid in uids}
+
     def check() -> str:
-        """Run the judge's static checks (strict tsc, escape budgets, runtime drift) on your drafts."""
-        groups = {uid: unit_files[uid] for uid in residue}
-        cands = {uid: {"files": {ts_name(f): drafts[ts_name(f)] for f in fs}} for uid, fs in groups.items()}
+        """Run the judge's static checks on everything you changed, and report errors it causes elsewhere."""
+        cands = changed_units()
+        groups = {uid: unit_files[uid] for uid in cands}
+        saved = {t: (ctx.workdir / t).read_text() for t in drafts if t not in targets and (ctx.workdir / t).exists()}
+        shared_new = drafts.get(shared) if drafts.get(shared) != base.get(shared) else None
         for c in cands.values():
             write_unit(ctx, c["files"])
+        if shared_new is not None:
+            (ctx.workdir / shared).write_text(shared_new)
         try:
             verdicts, collateral = static_verdicts(ctx, setup, groups, cands, set())
         finally:
-            for fs in groups.values():
-                revert_unit(ctx, commit, fs)
+            for uid, fs in groups.items():
+                if uid in residue:
+                    revert_unit(ctx, commit, fs)
+            for t, text in saved.items():
+                (ctx.workdir / t).write_text(text)
         reasons = [r for v in verdicts.values() for r in v.reasons]
-        reasons += [f"(in an accepted file you broke) {d['file']}:{d['line']} TS{d['code']}: {d['message']}"
-                    for d in collateral[:10]]
-        return "all static checks pass" if not reasons else "\n".join(reasons[:40])
+        reasons += [f"{d['file']}:{d['line']} TS{d['code']}: {d['message']}" for d in collateral[:15]]
+        return "all static checks pass" if not reasons else "\n".join(r[:500] for r in reasons[:30])
 
-    def collect() -> dict[str, dict]:
-        return {uid: {"files": {ts_name(f): drafts[ts_name(f)] for f in unit_files[uid]}, "degraded": False}
-                for uid in residue}
+    def collect() -> tuple[dict[str, dict], dict[str, str]]:
+        """(candidates by unit, other changed files such as the shared types file)."""
+        extra = {shared: drafts[shared]} if shared in drafts and drafts[shared] != base.get(shared) else {}
+        return changed_units(), extra
 
     b = ctx.cfg["escape_budgets"]
     system = SYSTEM.format(as_cast=b["as_cast"], nn=b["non_null_assertion"],
-                           module_rules=prompts.MODULE_RULES[setup["module_style"]], shared_path=setup["shared_types_path"])
-    return system, "\n\n".join(lines), [read_file, write_file, edit_file, check], collect
+                           module_rules=prompts.MODULE_RULES[setup["module_style"]], shared_path=shared)
+    return system, "\n\n".join(lines), [read_file, edit_file, write_file, check], collect

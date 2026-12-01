@@ -1,12 +1,15 @@
-"""Residue fixer (core, optional pack hook `fixer`): after the swarm, one tool-using agent on the strong model
-finishes the units the swarm could not. Cheap parallel workers do the bulk; the agent iterates on the hard tail
-with the pack's own checks, the way a single coding agent would.
+"""Tail agent (core, optional pack hook `fixer`): cheap parallel workers do the bulk; units they cannot finish go
+to one tool-using agent on the strong model. It iterates with the pack's own checks, like a single coding agent,
+and may edit already-accepted units when the fix belongs there. (With it, the ladder skips one-shot escalations.)
 
-The agent loop runs on the host, so API keys never enter a container. The pack supplies narrow tools (read
-files, edit only the residue files, run the pack's checks in its sandbox) and a `collect()` that returns the
-drafts as candidates. Those are judged exactly like any worker's candidate, tests included.
+The agent loop runs on the host, so API keys never enter a container. The pack supplies narrow tools (read files,
+edit migrated files in memory, run the pack's checks in its sandbox) and a `collect()`. Every unit the agent
+changed is judged together, tests included; if a previously accepted unit regresses, all its changes are rolled
+back and only the residue units are judged.
 
-Pack hook: fixer(ctx, setup, unit_files, residue_units, units) -> (system, task, tools, collect)
+Pack hook: fixer(ctx, setup, unit_files, residue_units, units) -> (system, task, tools, collect), where
+collect() -> ({uid: candidate} for every unit the agent changed, {path: text} for other changed files).
+Returns verdicts for those units; residue units always included.
 """
 
 from __future__ import annotations
@@ -64,8 +67,23 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
     spent = ctx.meter.spent_usd - start
     ctx.log(f"fixer: stopped ({why}) after {steps} model calls, ${spent:.2f}")
     ctx.emit("agent_done", agent="__fixer__", unit="residue", cost_usd=round(spent, 4), error=None if why == "done" else why)
-    candidates = collect()
+    candidates, extra = collect()
     if not candidates:
         return {}
+    # All of the agent's changes are judged together. If any previously accepted unit no longer passes, they are
+    # all rolled back and only the residue units' drafts are judged: the agent can never make the result worse.
+    pre = ctx.git("rev-parse", "HEAD")
+    for path, text in extra.items():  # e.g. the shared types file
+        (ctx.workdir / path).write_text(text)
+    others = [u for u in accepted if u not in candidates]
     ctx.emit("judge_start", layer=99, units=list(candidates))
-    return pack.judge(ctx, setup, unit_files, candidates, accepted, 99)
+    verdicts = pack.judge(ctx, setup, unit_files, candidates, others, 99)
+    regressed = [u for u, v in verdicts.items() if u not in residue and not v["accepted"]]
+    if not regressed:
+        if extra:
+            ctx.commit("migration-swarm: tail agent updates shared files", paths=tuple(extra))
+        return verdicts
+    ctx.log(f"fixer: its changes broke accepted units {regressed[:5]}; rolling back and judging the residue alone")
+    ctx.git("reset", "-q", "--hard", pre)
+    only = {u: c for u, c in candidates.items() if u in residue}
+    return pack.judge(ctx, setup, unit_files, only, accepted, 99) if only else {}

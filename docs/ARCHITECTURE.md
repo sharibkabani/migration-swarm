@@ -361,3 +361,21 @@ These are core mechanisms, usable by any migration pack.
   checks in Docker). It starts from the workers' last drafts and their rejection reasons. Its drafts are judged
   like any candidate, tests included. Spend is metered and capped by `fixer.max_usd`; steps by `fixer.max_steps`.
   Anthropic prompt caching covers the growing conversation.
+
+## 13. Cheap workers for the bulk, one agent for the tail (2026-11-30)
+
+Pilot data (cheerio, yup) showed where the money went. Haiku workers handled most files for about $0.20 per
+repo. One-shot Sonnet escalations cost $1.1–1.4 per run, and on yup most of their replies were unusable. The
+first tail agent could only edit its assigned files, but the real errors were mismatches with files already
+accepted.
+
+Design, core only:
+- **Workers only.** When the pack has a `fixer` hook and the backend is `api`, the ladder stops after the worker
+  rungs (`ladder(..., escalate=False)`). Set `fixer.escalate_first: true` to keep the old escalations. Without a
+  tail agent (e.g. the plan backend) the escalation rungs come back.
+- **One tail agent for everything the workers could not finish.** It may also edit any accepted unit. js-to-ts
+  tools read by line range (≤300 lines), edit snippets exactly (with a whitespace-insensitive line fallback), and
+  `check()` runs the judge's static checks on every changed unit plus errors elsewhere.
+- **All or nothing.** Every unit the agent changed is judged together, tests included. If a previously accepted
+  unit fails, all its changes are reset (`git reset --hard` to before the agent's round) and only the residue
+  units are judged. The agent cannot make the result worse than the workers left it.

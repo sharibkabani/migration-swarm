@@ -33,6 +33,7 @@ def test_fixer_runs_pack_tools_meters_spend_and_judges_the_drafts(tmp_path):
     cfg = config.load(budget_usd=2.0)
     ctx = RunContext("fx", "js-to-ts", tmp_path, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
                      cfg, CostMeter(2.0, cfg["prices"]))
+    ctx.git = lambda *a, **k: "HEAD"
     ctx.llm = types.SimpleNamespace(model_for=lambda role: "anthropic:claude-sonnet-5-5", backend="api")
     drafts, judged = {}, {}
 
@@ -47,7 +48,7 @@ def test_fixer_runs_pack_tools_meters_spend_and_judges_the_drafts(tmp_path):
 
     pack = types.SimpleNamespace(
         fixer=lambda c, s, uf, residue, units: ("sys", "fix " + ", ".join(residue), [write_file, check],
-                                                lambda: {u: {"files": dict(drafts)} for u in residue}),
+                                                lambda: ({u: {"files": dict(drafts)} for u in residue}, {})),
         judge=lambda c, s, uf, cands, acc, layer: judged.update(cands) or
                                                    {u: {"accepted": True, "reasons": [], "escapes": {}} for u in cands})
     chat = Scripted(script=[
@@ -68,3 +69,27 @@ def test_fixer_skips_when_budget_is_nearly_spent(tmp_path):
     ctx.llm = types.SimpleNamespace(model_for=lambda role: "x", backend="api")
     pack = types.SimpleNamespace(fixer=lambda *a: (_ for _ in ()).throw(AssertionError("should not run")))
     assert asyncio.run(fixer.run(ctx, pack, {}, {}, ["a.js"], {}, [], chat=object())) == {}
+
+
+def test_fixer_rolls_back_everything_when_an_accepted_unit_regresses(tmp_path):
+    cfg = config.load(budget_usd=2.0)
+    ctx = RunContext("fx", "js-to-ts", tmp_path, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(2.0, cfg["prices"]))
+    git = []
+    ctx.git = lambda *a, **k: git.append(a) or "abc123"
+    ctx.llm = types.SimpleNamespace(model_for=lambda role: "anthropic:claude-sonnet-5-5", backend="api")
+    rounds = []
+
+    def judge(c, s, uf, cands, acc, layer):
+        rounds.append((sorted(cands), sorted(acc)))
+        return {u: {"accepted": u != "ok.js", "reasons": [], "escapes": {}} for u in cands}  # the edit broke ok.js
+
+    pack = types.SimpleNamespace(
+        fixer=lambda *a: ("sys", "task", [], lambda: ({"bad.js": {"files": {}}, "ok.js": {"files": {}}}, {})),
+        judge=judge)
+    out = asyncio.run(fixer.run(ctx, pack, {}, {"bad.js": ["bad.js"]}, ["bad.js"], {}, ["ok.js", "other.js"],
+                                chat=Scripted(script=[AIMessage(content="done")])))
+    assert rounds[0] == (["bad.js", "ok.js"], ["other.js"])     # all changes judged together first
+    assert ("reset", "-q", "--hard", "abc123") in git            # then everything is rolled back ...
+    assert rounds[1] == (["bad.js"], ["ok.js", "other.js"])      # ... and the residue judged alone
+    assert list(out) == ["bad.js"]
