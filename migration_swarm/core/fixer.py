@@ -27,21 +27,23 @@ from migration_swarm.core.budget import Usage
 
 
 async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], units: dict, accepted: list[str],
-              *, chat=None) -> dict[str, dict]:
-    """Returns {uid: verdict json} for the residue units the agent produced candidates for."""
+              *, chat=None, model_role: str = "escalation") -> dict[str, dict]:
+    """Returns {uid: verdict json (+ "files": the candidate)} for every unit the agent changed."""
     cfg = ctx.cfg
     fx = cfg.get("fixer") or {}
     left = ctx.meter.budget_usd - ctx.meter.spent_usd - ctx.meter.reserved_usd
-    cap = min(float(fx.get("max_usd", 1.5)), left - 0.25)  # margin: one step can overshoot the cap
+    caps = fx.get("max_usd", 1.5)
+    cap = min(float(caps.get(model_role, 1.5) if isinstance(caps, dict) else caps), left - 0.25)  # one step can overshoot
     if cap < 0.1:
         ctx.log(f"fixer: skipped, ${left:.2f} of budget left")
         return {}
-    model = ctx.llm.model_for("escalation")
+    model = ctx.llm.model_for(model_role)
     if chat is None:
         if getattr(ctx.llm, "backend", "api") != "api":
             ctx.log("fixer: skipped (needs the api backend)")
             return {}
-        chat = providers.chat_model(model, cfg["effort"].get("escalation", "medium"), int(cfg["max_output_tokens"]),
+        # most agent steps are mechanical (read, edit, check): thinking is most of the cost, so effort is low
+        chat = providers.chat_model(model, fx.get("effort", "low"), int(cfg["max_output_tokens"]),
                                     int(cfg["api_max_retries"]))
     system, task, tools, collect = pack.fixer(ctx, setup, unit_files, residue, units)
     tools = _serialized(tools)
@@ -51,7 +53,7 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
         middleware.append(AnthropicPromptCachingMiddleware(unsupported_model_behavior="ignore"))
     agent = create_agent(chat, tools, system_prompt=system, middleware=middleware)
     files = [f for uid in residue for f in unit_files[uid]]
-    ctx.emit("agent_start", agent="__fixer__", role="escalation", unit="residue", files=files, model=model,
+    ctx.emit("agent_start", agent="__fixer__", role=model_role, unit="residue", files=files, model=model,
              attempt=0, degraded=False)
     start, steps, why = ctx.meter.spent_usd, 0, "done"
     try:
@@ -73,7 +75,7 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
         why = f"error: {type(e).__name__}: {e}"[:200]
         (ctx.run_dir / "fixer_error.txt").write_text(traceback.format_exc())
     spent = ctx.meter.spent_usd - start
-    ctx.log(f"fixer: stopped ({why}) after {steps} model calls, ${spent:.2f}")
+    ctx.log(f"fixer: {model_role} agent stopped ({why}) after {steps} model calls, ${spent:.2f}")
     ctx.emit("agent_done", agent="__fixer__", unit="residue", cost_usd=round(spent, 4), error=None if why == "done" else why)
     candidates, extra = collect()
     if not candidates:
@@ -85,7 +87,7 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
         (ctx.workdir / path).write_text(text)
     others = [u for u in accepted if u not in candidates]
     ctx.emit("judge_start", layer=99, units=list(candidates))
-    verdicts = pack.judge(ctx, setup, unit_files, candidates, others, 99)
+    verdicts = _with_files(pack.judge(ctx, setup, unit_files, candidates, others, 99), candidates)
     regressed = [u for u, v in verdicts.items() if u not in residue and not v["accepted"]]
     if not regressed:
         if extra:
@@ -94,7 +96,11 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
     ctx.log(f"fixer: its changes broke accepted units {regressed[:5]}; rolling back and judging the residue alone")
     ctx.git("reset", "-q", "--hard", pre)
     only = {u: c for u, c in candidates.items() if u in residue}
-    return pack.judge(ctx, setup, unit_files, only, accepted, 99) if only else {}
+    return _with_files(pack.judge(ctx, setup, unit_files, only, accepted, 99), only) if only else {}
+
+
+def _with_files(verdicts: dict, candidates: dict) -> dict:
+    return {u: {**v, "files": candidates[u]["files"]} for u, v in verdicts.items()}
 
 
 def _serialized(tools: list) -> list:

@@ -379,3 +379,8 @@ Design, core only:
 - **All or nothing.** Every unit the agent changed is judged together, tests included. If a previously accepted
   unit fails, all its changes are reset (`git reset --hard` to before the agent's round) and only the residue
   units are judged. The agent cannot make the result worse than the workers left it.
+- **Agent ladder** (`fixer.agents: [worker, escalation]`). The tail goes first to an agent on the cheap model
+  (cap `fixer.max_usd.worker`, default $0.40), then what is still failed to one on the strong model, starting from
+  the cheap agent's drafts. Agent steps run at `fixer.effort: low`. On yup, Sonnet's thinking output was ~60% of
+  the agent's $1.41, while cache reads were ~15%. The agent's first message carries a `check()` result, so it skips
+  a round trip.

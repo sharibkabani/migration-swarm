@@ -402,32 +402,41 @@ def build(ctx: RunContext, pack) -> StateGraph:
         return {"units": units, "steward_log": steward_log, "stop_reason": stop["reason"]}
 
     async def fixer_node(state: RunState) -> dict:
-        """Optional: one tool-using agent on the strong model finishes the units the swarm left failed."""
-        residue = [uid for uid, u in state["units"].items() if u["status"] == "failed"]
-        if state.get("stop_reason") or not residue or not getattr(pack, "fixer", None) \
-                or not (cfg.get("fixer") or {}).get("enabled", True):
-            return {}
-        status(phase="fixer")
-        ctx.emit("phase", phase="fixer", detail=f"agent finishes {len(residue)} units the swarm could not")
-        accepted = [uid for uid, u in state["units"].items() if u["status"] in ("accepted", "degraded")]
-        try:
-            verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], residue, state["units"], accepted)
-        except Exception as e:  # the fixer is a bonus pass: never lose the swarm's work to it
-            ctx.log(f"fixer: crashed, keeping the swarm's result: {type(e).__name__}: {e}")
-            ctx.emit("agent_done", agent="__fixer__", unit="residue", error=f"{type(e).__name__}: {e}"[:200])
+        """Optional tail agents: units the workers left failed go to a tool-using agent on the cheap model, then
+        what is still failed to one on the strong model (config fixer.agents)."""
+        fx = cfg.get("fixer") or {}
+        if state.get("stop_reason") or not getattr(pack, "fixer", None) or not fx.get("enabled", True):
             return {}
         units = dict(state["units"])
-        for uid, v in verdicts.items():
-            u = units[uid]
-            was = u["status"]  # a previously accepted unit the agent edited keeps its status (it passed again)
-            units[uid] = {**u, "status": was if was in ("accepted", "degraded") else "accepted" if v["accepted"] else "failed",
-                          "attempts": u["attempts"] + 1,
-                          "model": "fixer" if v["accepted"] else u.get("model"), "escapes": v["escapes"],
-                          "history": [*u["history"], {"attempt": u["attempts"], "model": "fixer",
-                                                      "reasons": v["reasons"], "escapes": v["escapes"]}]}
-            ctx.emit("verdict", unit=uid, files=state["unit_files"][uid], attempt=u["attempts"] + 1,
-                     status=units[uid]["status"], reasons=v["reasons"][:3])
-        (ctx.run_dir / "units.json").write_text(json.dumps(units))
+        for role in fx.get("agents", ["worker", "escalation"]):
+            residue = [uid for uid, u in units.items() if u["status"] == "failed"]
+            if not residue:
+                break
+            status(phase="fixer")
+            ctx.emit("phase", phase="fixer", detail=f"{role} agent finishes {len(residue)} units the workers could not")
+            accepted = [uid for uid, u in units.items() if u["status"] in ("accepted", "degraded")]
+            try:
+                verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], residue, units, accepted,
+                                           model_role=role)
+            except Exception as e:  # the tail agents are a bonus pass: never lose the workers' result to them
+                ctx.log(f"fixer: {role} agent crashed, keeping the result so far: {type(e).__name__}: {e}")
+                ctx.emit("agent_done", agent="__fixer__", unit="residue", error=f"{type(e).__name__}: {e}"[:200])
+                continue
+            for uid, v in verdicts.items():
+                u = units[uid]
+                was = u["status"]  # a previously accepted unit the agent edited keeps its status (it passed again)
+                ok = was in ("accepted", "degraded") or v["accepted"]
+                units[uid] = {**u, "status": was if was in ("accepted", "degraded") else "accepted" if v["accepted"] else "failed",
+                              "attempts": u["attempts"] + 1,
+                              "model": f"agent:{role}" if v["accepted"] and was not in ("accepted", "degraded") else u.get("model"),
+                              "escapes": v["escapes"] if ok else u.get("escapes"),
+                              "history": [*u["history"], {"attempt": u["attempts"], "model": f"agent:{role}",
+                                                          "reasons": v["reasons"], "escapes": v["escapes"],
+                                                          # a failed draft is where the next agent starts
+                                                          "output_files": None if ok else v.get("files")}]}
+                ctx.emit("verdict", unit=uid, files=state["unit_files"][uid], attempt=u["attempts"] + 1,
+                         status=units[uid]["status"], reasons=v["reasons"][:3])
+            (ctx.run_dir / "units.json").write_text(json.dumps(units))
         return {"units": units}
 
     def finalize_node(state: RunState) -> dict:

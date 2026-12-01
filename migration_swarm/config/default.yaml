@@ -39,6 +39,12 @@ plan:
 budget_usd: 5.0
 per_file_token_cap: 400000 # input+output tokens across all attempts for one unit
 concurrency: 8
+fixer:                 # tail agents: finish the units the one-shot workers could not (needs the api backend)
+  enabled: true
+  agents: [worker, escalation]          # cheap-model agent first, strong-model agent on what is still failed
+  max_usd: {worker: 0.4, escalation: 1.5}
+  max_steps: 60
+  effort: low                           # agent steps are mostly mechanical; thinking was ~60% of agent cost
 schedule: optimistic   # optimistic: every unit starts at once against its imports' current interfaces;
                        # an accepted unit a later acceptance breaks is reopened. deps: wait for imports first.
 retries_before_escalation: 2

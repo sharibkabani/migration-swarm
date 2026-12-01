@@ -139,6 +139,7 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
         extra = {shared: drafts[shared]} if shared in drafts and drafts[shared] != base.get(shared) else {}
         return changed_units(), extra
 
+    lines.append("check() on your starting drafts reports:\n" + check())  # saves the agent its first round trip
     b = ctx.cfg["escape_budgets"]
     system = SYSTEM.format(as_cast=b["as_cast"], nn=b["non_null_assertion"],
                            module_rules=prompts.MODULE_RULES[setup["module_style"]], shared_path=shared)

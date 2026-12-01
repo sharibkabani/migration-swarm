@@ -57,7 +57,7 @@ def test_fixer_runs_pack_tools_meters_spend_and_judges_the_drafts(tmp_path):
         AIMessage(content="done"),
     ])
     out = asyncio.run(fixer.run(ctx, pack, {}, {"a.js": ["a.js"]}, ["a.js"], {}, [], chat=chat))
-    assert out == {"a.js": {"accepted": True, "reasons": [], "escapes": {}}}
+    assert out == {"a.js": {"accepted": True, "reasons": [], "escapes": {}, "files": {"a.ts": "x"}}}
     assert judged == {"a.js": {"files": {"a.ts": "x"}}}
     assert ctx.meter.calls == 3 and ctx.meter.spent_usd > 0
 
@@ -122,5 +122,53 @@ def test_parallel_tool_calls_run_one_at_a_time_and_a_crash_still_judges_drafts(t
     ])
     out = asyncio.run(fixer.run(ctx, pack, {}, {"a.js": ["a.js"]}, ["a.js"], {}, [], chat=chat))
     assert len(overlaps) == 3 and not any(overlaps)
-    assert out == {"a.js": {"accepted": True, "reasons": [], "escapes": {}}}
+    assert out == {"a.js": {"accepted": True, "reasons": [], "escapes": {}, "files": {"a": "x", "b": "x", "c": "x"}}}
     assert (tmp_path / "fixer_error.txt").exists()
+
+
+def test_cheap_agent_then_strong_agent_which_starts_from_the_cheap_agents_draft(tmp_path, monkeypatch):
+    from migration_swarm.core import graph
+
+    class FakeLLM:
+        backend = "api"
+
+        def model_for(self, role):
+            return f"anthropic:{role}"
+
+        async def complete(self, role, system, user, *, key, model_role=None, **_):
+            return types.SimpleNamespace(text="", stop_reason="end_turn", cost_usd=0.0, model="fake",
+                                         usage=types.SimpleNamespace(prompt_tokens=1, output_tokens=1))
+
+    rd = tmp_path / "run"
+    rd.mkdir()
+    cfg = config.load(budget_usd=2.0)
+    ctx = RunContext("ladder", "js-to-ts", rd, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(2.0, cfg["prices"]))
+    ctx.git = lambda *a, **k: "HEAD"
+    ctx.llm = FakeLLM()
+    monkeypatch.setattr(fixer.providers, "chat_model", lambda *a: Scripted(script=[AIMessage(content="done")]))
+    starts, worker_rungs = [], []
+
+    def fix(c, s, uf, residue, units):
+        last = next((h["output_files"] for h in reversed(units["a.js"]["history"]) if h.get("output_files")), None)
+        starts.append(last)
+        out = {"a.ts": "cheap" if len(starts) == 1 else "strong"}
+        return "sys", "task", [], lambda: ({"a.js": {"files": out}}, {})
+
+    def judge(c, s, uf, cands, acc, layer):
+        files = cands["a.js"]["files"]
+        if layer != 99:
+            worker_rungs.append(cands["a.js"].get("degraded"))
+        return {"a.js": {"accepted": files == {"a.ts": "strong"}, "reasons": ["nope"], "escapes": {}}}
+
+    pack = types.SimpleNamespace(
+        ESCAPE_KEYS=[], fixer=fix, judge=judge, finalize=lambda _c, _s: {}, setup=lambda _c: {},
+        analyze=lambda _c: {"files": ["a.js"], "edges": {"a.js": []}, "loc": {"a.js": 1}, "total_loc": 1, "cycles": []},
+        worker_prompt=lambda *a: ("sys", "u"),
+        parse_worker_output=lambda text, exp, prev, outcomes=None: ({"a.ts": "w"}, [], []))
+    asyncio.run(graph.execute(ctx, pack))
+    n = cfg["retries_before_escalation"]
+    assert worker_rungs == [False] * n + [True]          # no one-shot escalation; the last worker rung is degraded
+    assert starts == [{"a.ts": "w"}, {"a.ts": "cheap"}]   # the strong agent starts from the cheap agent's draft
+    units = json.loads((rd / "units.json").read_text())
+    assert units["a.js"]["status"] == "accepted" and units["a.js"]["model"] == "agent:escalation"
