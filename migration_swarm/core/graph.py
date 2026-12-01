@@ -50,9 +50,10 @@ class RunState(TypedDict, total=False):
 def ladder(attempt: int, n: int, escalate: bool = True, hard: bool = False) -> tuple[str, bool] | None:
     """(model_role, degraded) for an attempt index, or None when the unit has exhausted the ladder.
     escalate=False: worker rungs only (a tail agent finishes what the workers cannot).
-    hard=True (triage judged the unit beyond the cheap model): two strong-model rungs, then the tail."""
+    hard=True (triage judged the unit beyond the cheap model): one strong-model attempt, then the tail agent
+    (or, without one, a degraded strong-model attempt)."""
     if hard:
-        return ("escalation", attempt == 1) if attempt <= 1 else None
+        return ("escalation", attempt == 1) if attempt <= (0 if not escalate else 1) else None
     if not escalate:  # the last worker rung may use the lifted (degraded) budgets, e.g. a few more casts
         return ("worker", attempt == n) if attempt <= n else None
     if attempt <= n:
@@ -539,7 +540,9 @@ def build(ctx: RunContext, pack) -> StateGraph:
 
         ctx.emit("phase", phase="migrate", detail=f"{len(units)} units; each starts when the files it imports are done")
         save()
-        live = {asyncio.create_task(run_unit(uid)) for uid, u in units.items() if u["status"] == "pending"}
+        # hard units first: they hold the semaphore's first slots, and units that import them need their types
+        first = sorted((uid for uid, u in units.items() if u["status"] == "pending"), key=lambda x: not is_hard(x))
+        live = {asyncio.create_task(run_unit(uid)) for uid in first}
         try:
             while live or spawned:  # reopened units add tasks while others run
                 live |= spawned

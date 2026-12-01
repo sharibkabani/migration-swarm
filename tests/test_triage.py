@@ -38,11 +38,11 @@ def test_triage_routes_hard_units_to_the_strong_model_and_briefs_every_worker(tm
 
     rd = tmp_path / "run"
     rd.mkdir()
-    cfg = config.load(budget_usd=1.0)
+    cfg = config.load(budget_usd=1.0, concurrency=1)
     ctx = RunContext("tri", "js-to-ts", rd, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
                      cfg, CostMeter(1.0, cfg["prices"]))
     ctx.llm = FakeLLM()
-    files = ["big.js", "small.js"]
+    files = ["small.js", "big.js"]
     pack = types.SimpleNamespace(
         DESCRIPTION="X -> Y", ESCAPE_KEYS=[], finalize=lambda _c, _s: {}, setup=lambda _c: {},
         analyze=lambda _c: {"files": files, "edges": {f: [] for f in files}, "loc": {f: 1 for f in files},
@@ -55,8 +55,16 @@ def test_triage_routes_hard_units_to_the_strong_model_and_briefs_every_worker(tm
     work = {k: (role, user) for k, role, user in calls if k != "__triage__"}
     assert calls[0][0] == "__triage__" and "big.js" in calls[0][2]
     assert work["big.js"][0] == "escalation" and work["small.js"][0] == "worker"   # routing
+    assert calls[1][0] == "big.js"   # hard units take the first slots
     for k in ("big.js", "small.js"):  # every worker gets the global guidance, in the cached prefix
         assert work[k][1][0].startswith("Guidance from the lead engineer") and "domhandler" in work[k][1][0]
         assert work[k][1][0].endswith("stable source") and work[k][1][1] == "retry part"
     assert "base class" in work["big.js"][1][0] and "base class" not in work["small.js"][1][0]
     assert json.loads((rd / "brief.json").read_text())["units"]["big.js"]["hard"] is True
+
+
+def test_hard_ladder_is_one_strong_attempt_with_a_tail_agent_two_without():
+    assert graph.ladder(0, 2, escalate=False, hard=True) == ("escalation", False)
+    assert graph.ladder(1, 2, escalate=False, hard=True) is None          # then the tail agent
+    assert graph.ladder(1, 2, escalate=True, hard=True) == ("escalation", True)
+    assert graph.ladder(2, 2, escalate=True, hard=True) is None
