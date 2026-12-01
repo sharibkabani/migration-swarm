@@ -4,6 +4,10 @@ Migrate a codebase with a swarm of LLM agents checked by a deterministic judge. 
 migration-agnostic: each migration is a pack (analysis, prompts, judge, agent tools) on a shared core. The
 first supported migration is **JavaScript → strict TypeScript** (`js-to-ts`).
 
+![Live dashboard of a run: Haiku workers converting yup's files in parallel, with the judge's verdicts in the activity feed](docs/images/dashboard.webp)
+
+*A run on [yup](https://github.com/jquense/yup) about 3.5 minutes in: 17 of 26 files done, $0.07 spent.*
+
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design.
 
 ## Goals
