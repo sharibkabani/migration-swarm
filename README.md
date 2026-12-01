@@ -1,7 +1,8 @@
 # migration-swarm
 
-Migrate a codebase with a swarm of LLM agents checked by a deterministic judge. The first supported
-migration is **JavaScript → strict TypeScript** (`js-to-ts`).
+Migrate a codebase with a swarm of LLM agents checked by a deterministic judge. The engine is
+migration-agnostic: each migration is a pack (analysis, prompts, judge, agent tools) on a shared core. The
+first supported migration is **JavaScript → strict TypeScript** (`js-to-ts`).
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design.
 
@@ -18,10 +19,11 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design.
     runtime logic to silence type errors);
   - the repo's unchanged test suite passing against a **shadow build** (`tsc`-emitted JS at the
     original paths, with bisection to attribute test regressions to specific files).
-- **Cost- and latency-efficient parallelism.** Use cheap worker models concurrently across
-  independent files (scheduled as soon as their imports resolve, rather than waiting on full layer
-  barriers), escalate only failing units to stronger models, coordinate cross-file types through a
-  type-only steward, and enforce hard USD spend caps with checkpointed resume.
+- **Cost- and latency-efficient parallelism.** Cheap worker models convert files concurrently (all at
+  once against their imports' current interfaces, reopening a file when a later acceptance breaks it).
+  The few files they cannot finish go to tool-using tail agents, a cheap one first and then a strong one,
+  which iterate with the judge's own checks. Cross-file types are coordinated through a shared contract,
+  and hard USD spend caps come with checkpointed resume.
 - **Reproducible, apples-to-apples benchmarking.** Evaluate the swarm alongside `ts-migrate` and
   single-agent/subagent baselines across real open-source repositories, comparing strict cleanliness,
   escape usage, runtime equivalence, cost, wall time, and declaration similarity against human
@@ -36,9 +38,14 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design.
   `stylelint`, and `mathjs` (1,539 to 37,607 source LOC; CommonJS and ESM; Jest, Mocha, and
   Jasmine), with human ground-truth commits mapped for `cheerio`, `yup`, `marked`, and `hexo`.
 - **Core swarm engine (`migration_swarm/core/`)** — LangGraph workflow with SQLite checkpointing
-  (`analyze → plan → setup → migrate → finalize → report`), Tarjan SCC cycle grouping,
-  dependency-driven async scheduling, per-unit write/judge/retry/escalation ladders, hard USD
-  budget metering, and `status` / `watch` / `cancel` / `resume` support.
+  (`analyze → plan → setup → contract → migrate → tail agents → finalize → report`), Tarjan SCC cycle
+  grouping, optimistic scheduling (every unit starts at once; a unit broken by a later acceptance is
+  reopened), per-unit write/judge/retry ladders on the cheap model, an up-front shared contract designed
+  by the strong model, and **tail agents**: host-side tool-using agents (LangChain `create_agent`, any
+  provider). A cheap one runs first, then a strong one. They finish the units the workers could not and
+  may adjust accepted units. Their changes are judged as one set and rolled back entirely if anything
+  regresses. Also: prompt caching across retries, hard USD budget metering, raw-reply logs, and
+  `status` / `watch` / `cancel` / `resume` support.
 - **JS → TS migration pack (`migration_swarm/migrations/js_to_ts/`)** — `dependency-cruiser`
   analysis, deterministic baseline setup gate, pinned TypeScript 6.0.3 Docker tools image, shadow-build
   test runner with failure bisection, AST cheat detector and emitted-JS drift checker, shared-types
@@ -52,33 +59,52 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design.
   Claude Pro/Max plan logins (with rate-limit pause/resume), multi-provider wiring (Claude, Gemini,
   OpenAI — Gemini and OpenAI are wired but not yet benchmarked), `uv`/`pip` packaging, stdio MCP
   server (`migration-swarm mcp`), and Claude Code plugin/skill (`.claude-plugin/`).
-- **Test coverage** — 37 non-Docker unit/integration tests covering planning, scheduling, edits,
-  inference, judge/cheat detection, budget caps, resume, interactive flow, and the MCP server
-  (plus 9 Docker-marked tests).
+- **Test coverage** — 48 non-Docker unit/integration tests covering planning, scheduling (optimistic
+  starts, reopen/repair), edits, inference, tail agents (tool serialization, rollback, the cheap-then-strong
+  order), judge/cheat detection, budget caps, resume, interactive flow, and the MCP server. 11 more
+  Docker-marked tests include end-to-end runs where the tail agent uses the real pack tools.
 
-### Early Pilot Results (Cheerio & Yup)
+### Pilot Results (Cheerio & Yup)
 
-Full multi-repo benchmark sweeps are still ahead; so far we have `ts-migrate` baselines on
-`cheerio` and `yup` plus single-run development pilots on `cheerio` (1,539 LOC, 13 files, 693 tests):
+One run per cell so far, on the two smallest benchmark repos, so treat the differences as rough. Every run
+is in `evals/js-to-ts/`. "Success" means every file migrated, zero strict errors, tests equal to baseline,
+and no protected-test changes.
 
-| System / Pilot | Repo | Migrated | Strict Errors | Tests | Explicit `any` /kLOC | GT Equiv | Cost | Wall Time |
-|---|---|---:|---:|---|---:|---:|---:|---:|
-| `ts-migrate` (3 runs) | `cheerio` | 13/13 | 40.3 ± 3.5 | 693/693 | 183 | 0% | $0.00 | 5.8s |
-| `ts-migrate` (3 runs) | `yup` | 26/26 | 9.0 | 572 passed (2 skipped) | 160 | 1% | $0.00 | 8.5s |
-| Swarm pilot (`2026-11-27`, full-file retries) | `cheerio` | 13/13 (4 degraded) | 0 | 693/693 | 150 | 7% | $1.53 | 20m 18s |
-| Swarm pilot (`2026-11-27-edits`, edit retries) | `cheerio` | 12/13 (3 degraded) | 0 | 693/693 | 1.95 | 14% | $1.16 | 20m 53s |
-| Codex single-agent interactive pilot (`2026-11-27-codex`) | `cheerio` | 13/13 (1 over cast/! cap) | 0 | 693/693 | 0 | 34% | Unmetered | 5m 20s |
+| System | Repo | Success | Migrated | Strict errors | Tests | `any` /kLOC | `as` /kLOC | GT equiv | Cost | Wall time |
+|---|---|:---:|---:|---:|---|---:|---:|---:|---:|---:|
+| `ts-migrate` (3 runs) | cheerio | ✗ | 13/13 | 40.3 ± 3.5 | 693/693 | 183 | – | 0% | $0.00 | 6 s |
+| Claude Code single agent (Sonnet 5.5) | cheerio | ✓ | 13/13 | 0 | 693/693 | 0 | 23.4 | **31%** | $2.87 | 21m 08s |
+| **Swarm** (`2026-11-30-swarm-fixer`) | cheerio | ✓ | 13/13 | 0 | 693/693 | 4.5 | 42.2 | 7% | **$1.58** | **12m 12s** |
+| `ts-migrate` (3 runs) | yup | ✗ | 26/26 | 9.0 | 572/572 | 160 | – | 1% | $0.00 | 9 s |
+| Claude Code single agent (Sonnet 5.5) | yup | ✓ | 26/26 | 0 | 572/572 | 0 | 29.6 | 4% | **$1.56** | **15m 21s** |
+| **Swarm** (`2026-11-30-yup-v3`) | yup | ✓ | 26/26 | 0 | 572/572 | 4.7 | 35.4 | 6% | $1.64 | 17m 10s |
 
-*Note: Those swarm pilots predate the latest filtered `infer-from-usage` draft seeding and retry-diagnostic fixes (`4962320`).*
+Against a single Claude Code agent, the swarm is 45% cheaper and 42% faster on cheerio, and roughly even on
+yup. Both systems pass every check. Where the swarm is weaker is type quality: it uses more casts, keeps a
+few `any` in degraded files (the last worker try may exceed the escape budgets), and matches the
+maintainers' types less often on cheerio (7% vs 31%).
+
+How we got here, measured on these repos:
+
+| Change | Effect |
+|---|---|
+| Edit-based retries (SEARCH/REPLACE) | cheerio `any` 231 → 3; cost $1.53 → $1.16 |
+| Optimistic scheduling (no waiting for imports) | cheerio wall time ~1,200 s → 684 s |
+| Reopen/repair units broken by later acceptances | no leftover strict errors from late interface changes |
+| Tail agent instead of one-shot Sonnet escalations | yup from 25/26 files and $2.63 → full success at $1.64 |
+| Serialized agent tools; drafts judged even after an agent error | fixed a crash that lost an agent's $0.80 of work |
+
+Also measured: a single interactive Codex session (`2026-11-27-codex`, unmetered) migrated cheerio in
+5m 20s with 34% GT equivalence. It is not a comparable controlled run.
 
 ### What's Next
 
-- Run the full multi-repo benchmark (including `marked`, `hexo`, `knex`, `stylelint`, `mathjs`,
-  containerized Claude Code baselines, and the new inference-seeded pipeline).
-- Improve first-pass type accuracy and ground-truth equivalence on fluent/dynamic APIs while
-  keeping degraded fallbacks low.
-- Validate Gemini and OpenAI providers on real benchmark runs, and add additional migration packs
-  beyond `js-to-ts`.
+- Cut tail-agent cost further: a cheap-model agent first and low thinking effort are committed and being
+  measured. On yup the strong agent was 85% of the cost, and about 60% of that was thinking output.
+- Raise type quality (fewer casts and degraded files, closer to ground truth) without losing the cost lead.
+- Run the full multi-repo benchmark (3 runs per cell, all systems) once the pilots hold up.
+- Validate Gemini and OpenAI providers on real runs, and add migration packs beyond `js-to-ts`
+  (the core's hooks are generic: contract, worker prompts, judge, tail-agent tools).
 
 ## Install
 
@@ -107,8 +133,8 @@ The interactive mode walks you through four steps:
 3. **Plan.** Review the plan before anything is spent: files and import-graph layers, the model
    for each role, the budget and a cost estimate, and how the result is judged. Approve it, change
    the budget, or cancel.
-4. **Run.** Watch the agents live. Each file gets a worker; failed files are retried with the
-   judge's exact errors, then escalated to a stronger model.
+4. **Run.** Watch the agents live. Each file gets a cheap worker, retried with the judge's exact
+   errors. Files the workers cannot finish go to tail agents that fix them with the judge's own checks.
 
 The result is a branch in a local clone, plus a report. Your repo is never modified, and nothing
 is pushed.
