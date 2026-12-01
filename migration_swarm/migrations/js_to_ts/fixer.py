@@ -43,9 +43,10 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
     for uid in residue:
         hist = units[uid]["history"]
         last = next((h["output_files"] for h in reversed(hist) if h.get("output_files")), None) or {}
+        seed = {k: v for f in unit_files[uid] for k, v in (setup.get("initial_drafts", {}).get(f) or {}).get("files", {}).items()}
         for js in unit_files[uid]:
-            t = ts_name(js)
-            drafts[t] = base[t] = last.get(t) or ctx.git("show", f"{commit}:{js}") + "\n"
+            t = ts_name(js)  # start from the workers' last draft, else the compiler-inferred one, else the source
+            drafts[t] = base[t] = last.get(t) or seed.get(t) or ctx.git("show", f"{commit}:{js}") + "\n"
         reasons = (hist[-1]["reasons"] if hist else [])[:10]
         lines.append(f"`{uid}` (not converted; your draft starts from the workers' last attempt) was rejected for:\n"
                      + "\n".join(f"- {r[:400]}" for r in reasons))

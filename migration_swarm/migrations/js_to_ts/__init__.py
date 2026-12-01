@@ -95,6 +95,10 @@ def triage_context(ctx: RunContext, setup_info: dict, unit_files: dict[str, list
     order = sorted(unit_files, key=lambda u: -sum(dependents.get(f, 0) * 50 + a.loc.get(f, 0) for f in unit_files[u]))
     per_unit = max(600, (limit_chars - 12000) // max(len(order), 1))
     lines = [f"{len(a.files)} source files, {a.total_loc} lines, {len(unit_files)} units. Module style: {setup_info['module_style']}."]
+    b = ctx.cfg["escape_budgets"]
+    lines.append("Rules every unit must pass (enforced by the judge):\n" + prompts.WORKER_SYSTEM.format(
+        module_rules=prompts.MODULE_RULES[setup_info["module_style"]], shared_path=setup_info["shared_types_path"]
+    ).split("\n", 1)[1].strip() + f"\nPer-file budgets: at most {b['as_cast']} `as` casts and {b['non_null_assertion']} non-null `!`.")
     npm = setup_info.get("npm_exports") or {}
     if npm:
         lines.append("Installed packages the code imports, with exported type names:")

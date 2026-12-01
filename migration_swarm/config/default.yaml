@@ -48,7 +48,8 @@ fixer:                 # tail agents: finish the units the one-shot workers coul
   effort: low                           # agent steps are mostly mechanical; thinking was ~60% of agent cost
 triage:                # one strong-model call: mark hard units (they start on the strong model) + guidance
   enabled: true
-  max_hard_share: 0.25                  # at most this share of units marked hard
+  max_hard_share: 0.15                  # at most this share marked hard (replay on yup: at 0.25 it also marked
+                                        # files Haiku passes in every run)
 schedule: optimistic   # optimistic: every unit starts at once against its imports' current interfaces;
                        # an accepted unit a later acceptance breaks is reopened. deps: wait for imports first.
 retries_before_escalation: 2

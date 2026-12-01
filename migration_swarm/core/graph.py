@@ -50,10 +50,13 @@ class RunState(TypedDict, total=False):
 def ladder(attempt: int, n: int, escalate: bool = True, hard: bool = False) -> tuple[str, bool] | None:
     """(model_role, degraded) for an attempt index, or None when the unit has exhausted the ladder.
     escalate=False: worker rungs only (a tail agent finishes what the workers cannot).
-    hard=True (triage judged the unit beyond the cheap model): one strong-model attempt, then the tail agent
-    (or, without one, a degraded strong-model attempt)."""
+    hard=True (triage judged the unit beyond the cheap model): with a tail agent, one cheap attempt (with the brief)
+    and then the agent, which iterates with the checks; strong one-shots on such units failed and cost the most
+    (a replay on yup: $2.28 of failed Sonnet one-shots on three files). Without a tail agent: two strong attempts."""
     if hard:
-        return ("escalation", attempt == 1) if attempt <= (0 if not escalate else 1) else None
+        if not escalate:
+            return ("worker", False) if attempt == 0 else None
+        return ("escalation", attempt == 1) if attempt <= 1 else None
     if not escalate:  # the last worker rung may use the lifted (degraded) budgets, e.g. a few more casts
         return ("worker", attempt == n) if attempt <= n else None
     if attempt <= n:
@@ -67,9 +70,9 @@ def ladder(attempt: int, n: int, escalate: bool = True, hard: bool = False) -> t
 
 TRIAGE_SYSTEM = """You are the lead engineer planning a code migration: {description}. Cheap, fast models will convert the units below in parallel, one unit each, seeing only their own unit plus the declarations of what it imports. A strong model takes the units marked hard.
 
-Decide, from the facts given (sizes, how many units depend on each, patterns found, inferred declarations, installed packages and their types):
+Decide, from the facts given (the migration's rules, sizes, how many units depend on each, patterns found, inferred declarations, installed packages and their types):
 1. Which units are hard for a cheap model: typically large units, units many others depend on (their types become everyone's contract), and units with patterns that are tricky to type or translate. Mark at most {max_hard} units hard; most units should not be.
-2. Guidance that makes the cheap models succeed: which installed libraries' types or APIs to use, conventions to keep consistent across units, and pitfalls you can see. Be concrete and short. Only state what you are confident about.
+2. Guidance that makes the cheap models succeed: which installed libraries' types or APIs to use, conventions to keep consistent across units, and pitfalls you can see. Be concrete and short. Only state what you are confident about. A deterministic judge enforces the rules given below; never suggest anything they forbid.
 
 Reply with one JSON object only:
 {{"global": "<guidance for every unit, at most ~12 short lines>", "units": {{"<unit id>": {{"hard": true|false, "notes": "<unit-specific guidance, or empty>"}}}}}}
@@ -350,7 +353,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
         ctx.emit("agent_start", agent="__triage__", role="steward", unit="triage", files=[],
                  model=ctx.llm.model_for("steward"), attempt=0, degraded=False)
         view = await asyncio.to_thread(pack.triage_context, ctx, setup, unit_files)
-        max_hard = max(1, int(len(unit_files) * float(tc.get("max_hard_share", 0.25))))
+        max_hard = max(1, int(len(unit_files) * float(tc.get("max_hard_share", 0.15))))
         try:
             r = await ctx.llm.complete("steward", TRIAGE_SYSTEM.format(description=pack.DESCRIPTION, max_hard=max_hard),
                                        view, key="__triage__")

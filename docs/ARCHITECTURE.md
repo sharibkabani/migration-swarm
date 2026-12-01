@@ -395,9 +395,15 @@ analyze → plan → setup → contract → triage → migrate (cheap workers, b
 
 - **Triage** (optional pack hook `triage_context`). One strong-model call reads a compact view of every unit and
   returns JSON: global guidance (libraries and existing types to use, conventions, pitfalls), plus, per unit,
-  `hard` and notes. Hard units (at most `triage.max_hard_share`, 25% by default) skip the cheap model: they get one
-  strong-model attempt and then go to the tail agent. Without a tail agent they get a degraded second attempt.
-  They are scheduled first. The guidance is prepended to the cached part of every worker prompt and to the tail
+  `hard` and notes. Hard units (at most `triage.max_hard_share`, 15% by default) get one cheap attempt with the
+  brief, then go to the tail agent. Without a tail agent they get two strong-model attempts instead. They are
+  scheduled first. The triage view includes the judge's rules, and the triage model must not suggest anything
+  they forbid.
+
+  We first tried one strong-model attempt for hard units, and a free replay on the Claude plan showed why that is
+  wrong. On yup, Sonnet one-shots failed on all three hard files and cost $2.28 at API prices: `mixed.js` alone
+  wrote 125k output tokens over 790 s and was cut off. The same replay caught the brief suggesting
+  `as unknown as`, which the judge forbids. The guidance is prepended to the cached part of every worker prompt and to the tail
   agent's task. The js-to-ts view lists, for each unit: size, how many files import it, patterns found (prototype
   classes, `this instanceof` guards, dynamic property writes, `arguments`), and the inferred declarations. On
   yup it ranks `mixed.js` (498 lines, imported by 7 files) first, and flags `object`, `array` and `string`, the

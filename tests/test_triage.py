@@ -54,7 +54,7 @@ def test_triage_routes_hard_units_to_the_strong_model_and_briefs_every_worker(tm
     asyncio.run(graph.execute(ctx, pack))
     work = {k: (role, user) for k, role, user in calls if k != "__triage__"}
     assert calls[0][0] == "__triage__" and "big.js" in calls[0][2]
-    assert work["big.js"][0] == "escalation" and work["small.js"][0] == "worker"   # routing
+    assert work["big.js"][0] == "escalation" and work["small.js"][0] == "worker"   # routing (no tail agent here)
     assert calls[1][0] == "big.js"   # hard units take the first slots
     for k in ("big.js", "small.js"):  # every worker gets the global guidance, in the cached prefix
         assert work[k][1][0].startswith("Guidance from the lead engineer") and "domhandler" in work[k][1][0]
@@ -63,8 +63,8 @@ def test_triage_routes_hard_units_to_the_strong_model_and_briefs_every_worker(tm
     assert json.loads((rd / "brief.json").read_text())["units"]["big.js"]["hard"] is True
 
 
-def test_hard_ladder_is_one_strong_attempt_with_a_tail_agent_two_without():
-    assert graph.ladder(0, 2, escalate=False, hard=True) == ("escalation", False)
+def test_hard_ladder_is_one_cheap_attempt_then_the_tail_agent_or_two_strong_attempts_without_one():
+    assert graph.ladder(0, 2, escalate=False, hard=True) == ("worker", False)
     assert graph.ladder(1, 2, escalate=False, hard=True) is None          # then the tail agent
     assert graph.ladder(1, 2, escalate=True, hard=True) == ("escalation", True)
     assert graph.ladder(2, 2, escalate=True, hard=True) is None
