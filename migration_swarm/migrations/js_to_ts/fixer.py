@@ -21,9 +21,9 @@ Rules (a deterministic judge checks every changed file, then runs the test suite
 
 Tools:
 - read_file(path, start, end): numbered lines of a file (your draft for files you changed). `orig:<path.js>` reads the original JavaScript. Read only the ranges you need.
-- edit_file(path, search, replace): replace one unique snippet. write_file(path, content) replaces a whole file; use it only for small files.
+- edit_file(path, search, replace): replace one unique snippet. write_file(path, content) replaces a whole file; use it only for small files. Both return the result of check() after the change, so you rarely need to call check() yourself.
 - check(): the judge's static checks on everything you changed, plus errors your changes cause elsewhere.
-Fix what check() reports and stop when it passes. Be economical: every tool result stays in your context."""
+Fix what is reported and stop when it passes. Be economical: every tool result stays in your context, and several independent edits can go in one turn."""
 
 READ_MAX_LINES = 300
 
@@ -85,7 +85,7 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
         if path not in editable:
             return f"refused: `{path}` is not an editable file (the files to finish and converted .ts files)"
         _set(path, content)
-        return "written; run check()"
+        return "written. check(): " + check()
 
     def edit_file(path: str, search: str, replace: str) -> str:
         """Replace one unique occurrence of `search` in an editable .ts file with `replace`."""
@@ -95,7 +95,7 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
         hits = text.count(search) if search else 0
         if hits == 1:  # exact snippet (may be part of a line)
             _set(path, text.replace(search, replace, 1))
-            return "edited; run check()"
+            return "edited. check(): " + check()
         if hits > 1:
             return f"`search` matches {hits} places; include more surrounding text"
         problems: list[str] = []  # fall back to a whitespace-insensitive whole-line match
@@ -104,7 +104,7 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
         if problems:
             return problems[0]
         _set(path, out[path])
-        return "edited; run check()"
+        return "edited. check(): " + check()
 
     def changed_units() -> dict[str, dict]:
         """uid -> candidate for every unit whose files the agent changed (residue units always)."""

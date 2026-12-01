@@ -253,7 +253,9 @@ def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list
         source_of = {ts_name(f): f for fs in unit_files.values() for f in fs}
         broken: dict[str, dict] = {}
         for d in collateral:
-            if (js := source_of.get(d["file"])) and (ctx.workdir / d["file"]).exists():
+            # the shared types file is keyed by its own path (it belongs to no unit; the core has the steward fix it)
+            js = source_of.get(d["file"]) or (d["file"] if d["file"] == setup_info["shared_types_path"] else None)
+            if js and (ctx.workdir / d["file"]).exists():
                 b = broken.setdefault(js, {"reasons": [], "files": {d["file"]: (ctx.workdir / d["file"]).read_text()}})
                 b["reasons"].append(f"{d['file']}:{d['line']} TS{d['code']}: {d['message']}")
         for uid in accepted_now:

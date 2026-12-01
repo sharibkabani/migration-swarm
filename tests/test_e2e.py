@@ -160,6 +160,7 @@ def test_residue_fixer_finishes_a_unit_the_swarm_failed_with_the_real_pack_tools
     assert by_path["lib/format.js"]["status"] == "accepted", by_path["lib/format.js"]
     assert "rejected for" in seen[0]                    # the task carries the workers' rejection reasons
     assert "items: number" in seen[1]                   # read_file returned the workers' last draft
+    assert seen[2] == "written. check(): all static checks pass"  # edits return the check result
     assert seen[3] == "all static checks pass"          # check() ran the judge's static checks in Docker
     assert report["final"]["tsc_errors"] == 0 and report["final"]["remaining_js"] == []
     assert (ctx.workdir / "lib" / "format.ts").read_text() == good

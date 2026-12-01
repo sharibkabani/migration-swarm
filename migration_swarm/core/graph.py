@@ -403,10 +403,27 @@ def build(ctx: RunContext, pack) -> StateGraph:
         batch_max = int(ctx.cfg.get("judge_batch_max", 8))
         spawned: set = set()
 
+        shared_repairs = {"n": 0}
+
+        async def repair_shared(path: str, info: dict, by: str) -> None:
+            """A collateral entry that is no unit (a shared file, e.g. shared types) broke: the steward repairs it."""
+            if shared_repairs["n"] >= int(cfg.get("max_shared_repairs", 3)):
+                return
+            shared_repairs["n"] += 1
+            ctx.log(f"{path}: broken by accepting {by}; asking the steward to repair it")
+            req = [{"name": "(repair)", "definition": "", "reason": f"`{path}` no longer type-checks after other modules "
+                    "were migrated. Fix these errors; keep every name other modules import:\n" + "\n".join(info["reasons"][:20])}]
+            log, why = await steward_step(setup, req, by)
+            steward_log.extend(log)
+            if why:
+                halt(why)
+
         def reopen(collateral: dict, by: str) -> None:
             """Optimistic mode: an accepted unit broken by a later acceptance gets another attempt (edits on its
             accepted text, with the new errors). A unit with no ladder step left gets up to max_repairs more
             escalation attempts; past that it stays accepted and finalize reports the errors."""
+            for path in [f for f in collateral if f not in file_unit]:
+                spawned.add(asyncio.create_task(repair_shared(path, collateral[path], by)))
             for uid in {file_unit[f] for f in collateral if f in file_unit} - {by}:
                 u = units[uid]
                 if u["status"] not in ("accepted", "degraded") or u.get("repairs", 0) >= int(cfg.get("max_repairs", 2)):

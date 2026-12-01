@@ -61,6 +61,11 @@ file; include a line or two of context to make it unique. Every change you need 
 file needs extensive changes, return the complete file as a ```ts block instead. The optional ```json
 shared_type_requests block may follow either way."""
 
+EDIT_ONLY_FORMAT = EDIT_FORMAT.replace(
+    "If the\nfile needs extensive changes, return the complete file as a ```ts block instead.",
+    "Do NOT return the complete file: it is too large and the\nreply would be cut off at the output limit. Make every change as an edit, even many edits.")
+EDIT_ONLY_LINES = 200  # drafts longer than this must be edited, not rewritten (whole rewrites were cut off on yup)
+
 DEGRADED_NOTE = """FINAL ATTEMPT (degraded mode): earlier attempts failed. You may now use explicit `any`, `as` casts and non-null assertions where a precise type is impractical. Still forbidden: `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, and any runtime change."""
 
 STEWARD_SYSTEM = """You maintain one shared TypeScript type file used across a codebase that is being migrated from JavaScript. Workers request shared types; you merge the requests into the file.
@@ -153,7 +158,9 @@ def worker_messages(*, style: str, shared_path: str, files: dict[str, str], deps
         if retry.get("previous"):
             prev = "\n".join(f"```ts\n// file: {p}\n{c}\n```" for p, c in retry["previous"].items())
             parts.append("Draft to edit:\n" + prev)
-    system += "\n\n" + (EDIT_FORMAT if retry and retry.get("previous") else FULL_FORMAT)
+    prev = (retry or {}).get("previous") or {}
+    large = any(c.count("\n") > EDIT_ONLY_LINES for c in prev.values())
+    system += "\n\n" + (EDIT_ONLY_FORMAT if large else EDIT_FORMAT if prev else FULL_FORMAT)
     if degraded:
         parts.append(DEGRADED_NOTE)
     return system, ["\n\n".join(parts[:stable]), "\n\n".join(parts[stable:])]

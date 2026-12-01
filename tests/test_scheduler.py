@@ -186,3 +186,44 @@ def test_candidates_that_arrive_while_the_judge_is_busy_are_judged_in_one_batch(
     assert batches == [["a.js"], ["b.js", "c.js", "d.js"]]   # two judge rounds for four candidates
     rep = json.loads((rd / "report.json").read_text())
     assert rep["result"]["files_by_status"] == {"accepted": 4}
+
+
+def test_a_broken_shared_file_is_repaired_by_the_steward(tmp_path):
+    import types
+    from migration_swarm.core import config
+    from migration_swarm.core.budget import CostMeter
+    from migration_swarm.core.context import RepoSpec, RunContext
+
+    steward_calls = []
+
+    class FakeLLM:
+        backend = "plan"
+
+        def model_for(self, role):
+            return f"fake:{role}"
+
+        async def complete(self, role, system, user, *, key, **_):
+            if key == "__steward__":
+                steward_calls.append(user)
+            return types.SimpleNamespace(text="", stop_reason="end_turn", cost_usd=0.0, model="fake",
+                                         usage=types.SimpleNamespace(prompt_tokens=1, output_tokens=1))
+
+    rd = tmp_path / "run"
+    rd.mkdir()
+    cfg = config.load(budget_usd=1.0)
+    ctx = RunContext("rep", "js-to-ts", rd, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(1.0, cfg["prices"]))
+    ctx.llm = FakeLLM()
+    pack = types.SimpleNamespace(
+        ESCAPE_KEYS=[], finalize=lambda _c, _s: {}, setup=lambda _c: {},
+        analyze=lambda _c: {"files": ["a.js"], "edges": {"a.js": []}, "loc": {"a.js": 1}, "total_loc": 1, "cycles": []},
+        worker_prompt=lambda *a: ("sys", "u"),
+        parse_worker_output=lambda text, exp, prev, outcomes=None: ({"a.ts": "x"}, [], []),
+        judge=lambda c, s, uf, cands, acc, layer: {"a.js": {"accepted": True, "reasons": [], "escapes": {}, "collateral": {
+            "shared.ts": {"reasons": ["shared.ts:3 TS2709: Cannot use namespace 'E' as a type."], "files": {}}}}},
+        steward_prompt=lambda c, s, reqs, retry: ("sys", json.dumps(reqs)),
+        apply_steward=lambda c, s, text: [])
+    asyncio.run(graph.execute(ctx, pack))
+    assert len(steward_calls) == 1
+    req = json.loads(steward_calls[0])[0]
+    assert req["name"] == "(repair)" and "TS2709" in req["reason"] and "shared.ts" in req["reason"]

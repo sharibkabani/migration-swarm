@@ -64,6 +64,8 @@ def test_prompt_selects_one_output_format():
     retry, _ = worker_messages(**args, retry={"previous": PREV, "reasons": ["type error"]})
     assert FULL_FORMAT in first and EDIT_FORMAT not in first
     assert EDIT_FORMAT in retry and FULL_FORMAT not in retry
+    big, _ = worker_messages(**args, retry={"previous": {"lib/a.ts": "x;\n" * 300}, "reasons": ["type error"]})
+    assert "Do NOT return the complete file" in big and FULL_FORMAT not in big
 
 
 def test_parsed_edit_outcomes():
