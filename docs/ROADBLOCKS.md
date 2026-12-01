@@ -5,6 +5,14 @@ Findings come from the saved logs of the paid pilot runs on cheerio and yup (`ev
 made for this note. Status: **done** means implemented and tested with mocked models, but not yet measured on a
 real run. **Open** means not implemented.
 
+**Update after the cancelled run of 2026-12-01 (`2026-12-01-yup`).** Batch judging was measured: the migrate
+phase fell from 723 s to 336 s, with 7 rounds judging 2–4 candidates. The `this` rule misfired twice:
+- Haiku added a `this` parameter to the constructor of a real class.
+- On its degraded attempt Haiku typed `this` as `any`. A `this instanceof Foo` guard then narrows `this` to
+  `{}`.
+
+Both cases are now covered by the rule's wording. Hard files are now routed by triage (section 8).
+
 ## Where the time and money go (yup, `2026-11-30-yup-v4`: success, $1.35, 1,285 s)
 
 | phase | time | cost |
@@ -54,6 +62,8 @@ when merge-queue batching pays off (see [Mergify](https://mergify.com/learn/merg
 [Trunk](https://docs.trunk.io/merge-queue/concepts/batching)). The batch is capped at `judge_batch_max: 8`.
 Candidates that are rejected statically never reach the tests.
 
+**Measured.** The migrate phase on yup fell from 723 s to 336 s.
+
 **Next (open).** Run the type-check of one batch while the previous batch's tests run. Also run the judge in
 several workspaces (copies of the tree), so independent batches can be judged in parallel.
 
@@ -64,7 +74,7 @@ several workspaces (copies of the tree), so independent batches can be judged in
 rewrote the file in full" despite the edit-format instruction, ran out of tokens, and produced nothing usable.
 
 **Approaches.**
-- *(open)* Enforce edits for large files. Aider's measurements show search/replace is the efficient format, and
+- *(done)* Enforce edits for large files (drafts over 200 lines). Aider's measurements show search/replace is the efficient format, and
   whole-file output both costs more and limits file size
   ([Aider edit formats](https://aider.chat/docs/more/edit-formats.html),
   [unified diffs](https://aider.chat/docs/unified-diffs.html)). Above a size threshold, drop the "or return the
@@ -79,7 +89,7 @@ rewrote the file in full" despite the edit-format instruction, ran out of tokens
 24 s per step. A Haiku agent fixed none of the 3 leftovers, so it is now off by default.
 
 **Approaches (open).**
-- *Fewer round trips.* SWE-agent's interface design found that concise feedback and guarded edits help agents.
+- *(done) Fewer round trips.* SWE-agent's interface design found that concise feedback and guarded edits help agents.
   Its edit command runs a linter and refuses syntactically broken edits
   ([SWE-agent ACI](https://princeton-nlp.github.io/SWE-agent/background/aci),
   [paper](https://arxiv.org/pdf/2405.15793)). For us: have `edit_file` return the file's new diagnostics, so an
@@ -109,7 +119,7 @@ keep a few `any`.
 reported `Cannot use namespace 'ValidationError' as a type`, in 5 places. The shared file belongs to no unit, so
 no worker is asked to fix it.
 
-**Approach (open).** Treat the shared types file as its own unit in the collateral and reopen logic, so the
+**Approach (done).** Treat the shared types file as its own unit in the collateral and reopen logic, so the
 steward is asked to repair it when an acceptance breaks it.
 
 ## 7. Model replies with nothing usable
@@ -119,3 +129,16 @@ are now saved. In the new design only 1 of 48 worker attempts had no usable outp
 is problem 3.
 
 **Approach.** Keep logging raw replies, and classify failures from them before changing the format.
+
+## 8. The cheap model cannot do the central files
+
+**Evidence.** Every pilot run failed the same central files with Haiku. On yup these are `mixed` (the base class
+every schema inherits from), `object`, `array` and `string`. On cheerio they are `parse5`, `traversing`,
+`attributes` and `manipulation`. As a tool-using agent, Haiku fixed none of 3 such leftovers.
+
+**Approach (done): triage.** One strong-model call marks these units hard from cheap facts (size, how many files
+import them, patterns) and writes guidance for everyone. Hard units get one strong-model attempt, then the tail
+agent, and are scheduled first. The other workers start with the guidance. This answers the question "should a
+Sonnet lead decide what is hard and brief the Haiku workers". Live web research was left out: it adds per-search
+fees and latency, and the facts that matter here (installed packages, their exported types, the code's patterns)
+are given to the lead directly.

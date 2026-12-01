@@ -8,7 +8,7 @@ first supported migration is **JavaScript → strict TypeScript** (`js-to-ts`).
 
 *A run on [yup](https://github.com/jquense/yup) about 3.5 minutes in: 17 of 26 files done, $0.07 spent.*
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design and
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design (section 15: writing a migration pack) and
 [`docs/ROADBLOCKS.md`](docs/ROADBLOCKS.md) for the open problems, with evidence and approaches.
 
 ## Goals
@@ -43,9 +43,10 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design and
   `stylelint`, and `mathjs` (1,539 to 37,607 source LOC; CommonJS and ESM; Jest, Mocha, and
   Jasmine), with human ground-truth commits mapped for `cheerio`, `yup`, `marked`, and `hexo`.
 - **Core swarm engine (`migration_swarm/core/`)** — LangGraph workflow with SQLite checkpointing
-  (`analyze → plan → setup → contract → migrate → tail agents → finalize → report`), Tarjan SCC cycle
-  grouping, optimistic scheduling (every unit starts at once; a unit broken by a later acceptance is
-  reopened), per-unit write/judge/retry ladders on the cheap model, an up-front shared contract designed
+  (`analyze → plan → setup → contract → triage → migrate → tail agent → finalize → report`), Tarjan SCC cycle
+  grouping, **triage** (one strong-model call marks the hard units, which start on the strong model, and
+  writes guidance every worker gets), optimistic scheduling (every unit starts at once; a unit broken by a
+  later acceptance is reopened), batch judging (merge-queue style), per-unit write/judge/retry ladders on the cheap model, an up-front shared contract designed
   by the strong model, and **tail agents**: host-side tool-using agents (LangChain `create_agent`, any
   provider) on the strong model, optionally preceded by a cheap one. It finishes the units the workers
   could not and may adjust accepted units. Its changes are judged as one set and rolled back entirely if
@@ -64,7 +65,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design and
   Claude Pro/Max plan logins (with rate-limit pause/resume), multi-provider wiring (Claude, Gemini,
   OpenAI — Gemini and OpenAI are wired but not yet benchmarked), `uv`/`pip` packaging, stdio MCP
   server (`migration-swarm mcp`), and Claude Code plugin/skill (`.claude-plugin/`).
-- **Test coverage** — 49 non-Docker unit/integration tests covering planning, scheduling (optimistic
+- **Test coverage** — 53 non-Docker unit/integration tests covering planning, scheduling (optimistic
   starts, reopen/repair), edits, inference, tail agents (tool serialization, rollback, the cheap-then-strong
   order), judge/cheat detection, budget caps, resume, interactive flow, and the MCP server. 11 more
   Docker-marked tests include end-to-end runs where the tail agent uses the real pack tools.
@@ -105,6 +106,8 @@ Also measured: a single interactive Codex session (`2026-11-27-codex`, unmetered
 
 ### What's Next
 
+- Measure the newest pipeline (triage, batch judging, edit-only large files, check-on-edit agent tools) on
+  cheerio and yup; only batch judging has been measured so far (yup migrate phase 723 s → 336 s).
 - Cut tail-agent cost and time further. On yup the Sonnet tail agent is still $1.12 of $1.35 and most of the
   wall time. The Haiku agent fixed nothing there, so it is now off by default
   (`fixer.agents: [worker, escalation]` turns it back on); not yet re-measured.

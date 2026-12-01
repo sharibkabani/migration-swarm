@@ -386,3 +386,51 @@ Design, core only:
   a round trip.
   Measured on yup: the Haiku agent ($0.05, 14 calls) fixed none of the 3 leftovers and added ~4 minutes, so the
   default is now `fixer.agents: [escalation]`.
+
+## 14. Triage, and the current pipeline (2026-12-01)
+
+```
+analyze → plan → setup → contract → triage → migrate (cheap workers, batch judge) → tail agent → finalize → report
+```
+
+- **Triage** (optional pack hook `triage_context`). One strong-model call reads a compact view of every unit and
+  returns JSON: global guidance (libraries and existing types to use, conventions, pitfalls), plus, per unit,
+  `hard` and notes. Hard units (at most `triage.max_hard_share`, 25% by default) skip the cheap model: they get one
+  strong-model attempt and then go to the tail agent. Without a tail agent they get a degraded second attempt.
+  They are scheduled first. The guidance is prepended to the cached part of every worker prompt and to the tail
+  agent's task. The js-to-ts view lists, for each unit: size, how many files import it, patterns found (prototype
+  classes, `this instanceof` guards, dynamic property writes, `arguments`), and the inferred declarations. On
+  yup it ranks `mixed.js` (498 lines, imported by 7 files) first, and flags `object`, `array` and `string`, the
+  files that failed every pilot run.
+- **Batch judge.** Candidates that queue while the judge is busy are judged in one round. On yup this cut the
+  migrate phase from 723 s to 336 s.
+- **Tail agent tools return the check result after every edit,** so one model step covers a fix and its
+  verification.
+- **Shared files repair.** When an acceptance breaks a file that belongs to no unit (the shared types), the
+  steward repairs it (capped by `max_shared_repairs`).
+- **Large drafts are edited, never rewritten** (js-to-ts: drafts over 200 lines; whole-file rewrites were cut off).
+
+## 15. Writing a migration pack
+
+The core is migration-agnostic. A pack is a module in `migration_swarm/migrations/<name>/` exposing:
+
+| hook | required | what it does |
+|---|:---:|---|
+| `NAME`, `DESCRIPTION`, `INTENT_HINT` | ✓ | identity; the description is also shown to the triage model |
+| `detect_repo_spec(repo, source_dirs)` | ✓ | how to install and test the repo (image, commands, protected test paths) |
+| `analyze(ctx)` | ✓ | `{files, edges, loc, total_loc, cycles}`: the units and their dependency graph |
+| `setup(ctx)` | ✓ | toolchain, baseline test run, anything the judge needs; returns `setup_info` |
+| `worker_prompt(ctx, setup, files, retry, degraded)` | ✓ | `(system, user)` or `(system, [stable, rest])`; the stable part is cached |
+| `parse_worker_output(text, files, previous, outcomes=)` | ✓ | reply → `(files, shared_requests, problems)` |
+| `judge(ctx, setup, unit_files, candidates, accepted, layer)` | ✓ | verdicts per unit: `accepted`, `reasons`, `escapes`, optional `collateral` (other files the candidates broke, keyed by unit file or shared path) |
+| `finalize(ctx, setup)` | ✓ | whole-project check, commit to the branch |
+| `ESCAPE_KEYS` | ✓ | names of the escape counts the judge reports (e.g. `any`, casts) |
+| `steward_prompt`, `apply_steward` | – | the shared-contract file workers request types for |
+| `contract_prompt`, `apply_contract` | – | strong model designs the shared contract up front |
+| `triage_context(ctx, setup, unit_files)` | – | compact text view of every unit for triage |
+| `fixer(ctx, setup, unit_files, residue, units)` | – | tail-agent `(system, task, tools, collect)`: narrow tools (read, edit in memory, check) |
+| `eval_prepare`, `eval_score`, `eval_flatten`, `EVAL_TABLE`, `BASELINES` | – | benchmark harness |
+
+Everything else is in the core and applies to every pack: scheduling (optimistic, reopen and repair), per-unit
+ladders, batch judging, triage routing and guidance, tail agents with all-or-nothing acceptance, budget metering,
+prompt caching, checkpointed resume, events and the dashboard, the MCP server and plugin.
