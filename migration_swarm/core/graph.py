@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import json
+import re
 import operator
 import time
 from typing import Annotated, Any, TypedDict
@@ -46,9 +47,12 @@ class RunState(TypedDict, total=False):
     started_at: float
 
 
-def ladder(attempt: int, n: int, escalate: bool = True) -> tuple[str, bool] | None:
+def ladder(attempt: int, n: int, escalate: bool = True, hard: bool = False) -> tuple[str, bool] | None:
     """(model_role, degraded) for an attempt index, or None when the unit has exhausted the ladder.
-    escalate=False: worker rungs only (a tail agent finishes what the workers cannot)."""
+    escalate=False: worker rungs only (a tail agent finishes what the workers cannot).
+    hard=True (triage judged the unit beyond the cheap model): two strong-model rungs, then the tail."""
+    if hard:
+        return ("escalation", attempt == 1) if attempt <= 1 else None
     if not escalate:  # the last worker rung may use the lifted (degraded) budgets, e.g. a few more casts
         return ("worker", attempt == n) if attempt <= n else None
     if attempt <= n:
@@ -58,6 +62,37 @@ def ladder(attempt: int, n: int, escalate: bool = True) -> tuple[str, bool] | No
     if attempt == n + 2:
         return "escalation", True
     return None
+
+
+TRIAGE_SYSTEM = """You are the lead engineer planning a code migration: {description}. Cheap, fast models will convert the units below in parallel, one unit each, seeing only their own unit plus the declarations of what it imports. A strong model takes the units marked hard.
+
+Decide, from the facts given (sizes, how many units depend on each, patterns found, inferred declarations, installed packages and their types):
+1. Which units are hard for a cheap model: typically large units, units many others depend on (their types become everyone's contract), and units with patterns that are tricky to type or translate. Mark at most {max_hard} units hard; most units should not be.
+2. Guidance that makes the cheap models succeed: which installed libraries' types or APIs to use, conventions to keep consistent across units, and pitfalls you can see. Be concrete and short. Only state what you are confident about.
+
+Reply with one JSON object only:
+{{"global": "<guidance for every unit, at most ~12 short lines>", "units": {{"<unit id>": {{"hard": true|false, "notes": "<unit-specific guidance, or empty>"}}}}}}
+List only units that are hard or need notes."""
+
+
+def parse_brief(text: str, uids: set[str], max_hard: int) -> dict | None:
+    """The triage reply as {"global": str, "units": {uid: {"hard": bool, "notes": str}}}; unknown units dropped,
+    hard units capped at max_hard (first listed wins). None if there is no JSON object."""
+    m = re.search(r"\{.*\}", text, re.S)
+    try:
+        raw = json.loads(m.group(0)) if m else None
+    except ValueError:
+        raw = None
+    if not isinstance(raw, dict):
+        return None
+    units, hard = {}, 0
+    for uid, v in (raw.get("units") or {}).items():
+        if uid not in uids or not isinstance(v, dict):
+            continue
+        h = bool(v.get("hard")) and hard < max_hard
+        hard += h
+        units[uid] = {"hard": h, "notes": str(v.get("notes") or "")[:1500]}
+    return {"global": str(raw.get("global") or "")[:3000], "units": units}
 
 
 def rung(u: dict) -> int:
@@ -143,6 +178,8 @@ def build(ctx: RunContext, pack) -> StateGraph:
             return {"error": "cancelled"}
         role = "worker" if model_role == "worker" else "escalation"
         system, user = await asyncio.to_thread(pack.worker_prompt, ctx, setup, files, retry, degraded)
+        if g := guidance([uid]):  # part of the cached prefix: the same on every attempt
+            user = [g + "\n\n" + user[0], *user[1:]] if isinstance(user, list) else [g, user]
         ctx.emit("agent_start", agent=uid, role=role, unit=uid, files=files, model=ctx.llm.model_for(model_role),
                  attempt=n, degraded=degraded)
         started = time.monotonic()
@@ -219,7 +256,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
                 # files this acceptance broke elsewhere: {source path: {"reasons": [...], "files": {path: text}}}
                 u["_collateral"] = v.get("collateral") or {}
                 return u, requests
-        if u["status"] == "pending" and ladder(rung(u), n_retries, escalate) is None:
+        if u["status"] == "pending" and ladder(rung(u), n_retries, escalate, is_hard(uid)) is None:
             u["status"] = "failed"
             ctx.log(f"unit {uid}: failed after {u['attempts']} attempts; left as JavaScript")
         ctx.emit("verdict", unit=uid, files=unit_files[uid], attempt=u["attempts"],
@@ -228,6 +265,22 @@ def build(ctx: RunContext, pack) -> StateGraph:
         return u, requests
 
     setup_of: dict = {}
+
+    def brief() -> dict:
+        return (setup_of.get("setup") or {}).get("brief") or {}
+
+    def is_hard(uid: str) -> bool:
+        return bool(((brief().get("units") or {}).get(uid) or {}).get("hard"))
+
+    def guidance(uids: list[str]) -> str:
+        """The triage brief for these units, given to workers and the tail agent (empty without a brief)."""
+        b = brief()
+        notes = [f"- {u}: {(b.get('units') or {}).get(u, {}).get('notes')}" for u in uids
+                 if (b.get("units") or {}).get(u, {}).get("notes")]
+        if not b.get("global") and not notes:
+            return ""
+        return ("Guidance from the lead engineer who planned this migration:\n" + (b.get("global") or "")
+                + ("\n" + "\n".join(notes) if notes else ""))
 
     async def steward_step(setup: dict, reqs: list, uid: str) -> tuple[list, str | None]:
         """Merge one unit's shared-type requests before anything that imports it starts. -> (log, stop reason)."""
@@ -283,6 +336,36 @@ def build(ctx: RunContext, pack) -> StateGraph:
         ctx.emit("agent_done", agent="__contract__", unit="shared contract", error="rejected" if reasons else None)
         return {}
 
+    async def triage_node(state: RunState) -> dict:
+        """Optional (pack hook `triage_context`): the strong model reads a compact view of every unit, marks the
+        ones beyond the cheap model as hard (they start on the strong model) and writes guidance for the workers:
+        libraries, existing types and patterns to use, pitfalls. One call; the brief is part of every prompt."""
+        tc = cfg.get("triage") or {}
+        if not getattr(pack, "triage_context", None) or not tc.get("enabled", True):
+            return {}
+        setup, unit_files = state["setup"], state["unit_files"]
+        status(phase="triage")
+        ctx.emit("phase", phase="triage", detail="strong model picks the hard units and writes guidance")
+        ctx.emit("agent_start", agent="__triage__", role="steward", unit="triage", files=[],
+                 model=ctx.llm.model_for("steward"), attempt=0, degraded=False)
+        view = await asyncio.to_thread(pack.triage_context, ctx, setup, unit_files)
+        max_hard = max(1, int(len(unit_files) * float(tc.get("max_hard_share", 0.25))))
+        try:
+            r = await ctx.llm.complete("steward", TRIAGE_SYSTEM.format(description=pack.DESCRIPTION, max_hard=max_hard),
+                                       view, key="__triage__")
+        except BudgetExceeded as e:
+            ctx.emit("agent_done", agent="__triage__", unit="triage", error="budget")
+            return {"stop_reason": "plan_limit" if isinstance(e, PlanLimitReached) else "budget"}
+        b = parse_brief(r.text, set(unit_files), max_hard)
+        ctx.emit("agent_done", agent="__triage__", unit="triage", cost_usd=r.cost_usd, error=None if b else "unparseable")
+        if not b:
+            ctx.log("triage: reply was not a usable brief; workers start without guidance")
+            return {}
+        hard = [u for u, v in b["units"].items() if v.get("hard")]
+        ctx.log(f"triage: {len(hard)} hard units {hard[:8]}; notes for {sum(1 for v in b['units'].values() if v.get('notes'))}")
+        (ctx.run_dir / "brief.json").write_text(json.dumps(b, indent=1))
+        return {"setup": {**setup, "brief": b}}
+
     async def migrate_node(state: RunState) -> dict:
         setup, unit_files = state["setup"], state["unit_files"]
         setup_of["setup"] = setup
@@ -329,7 +412,8 @@ def build(ctx: RunContext, pack) -> StateGraph:
                 if u["status"] not in ("accepted", "degraded") or u.get("repairs", 0) >= int(cfg.get("max_repairs", 2)):
                     continue
                 # out of rungs: step back to the strongest one (escalation if enabled, else the last worker rung)
-                back = rung(u) - min(n_retries + 1, last_rung) if ladder(rung(u), n_retries, escalate) is None else 0
+                target = 0 if is_hard(uid) else min(n_retries + 1, last_rung)
+                back = rung(u) - target if ladder(rung(u), n_retries, escalate, is_hard(uid)) is None else 0
                 fs = [f for f in unit_files[uid] if f in collateral]
                 units[uid] = {**u, "status": "pending", "repairs": u.get("repairs", 0) + 1,
                               "rewind": u.get("rewind", 0) + back, "history": [*u["history"], {
@@ -413,7 +497,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
                     for f in unit_files[uid]:
                         seed["previous"].update(drafts[f]["files"])
                         seed["reasons"].extend(drafts[f]["reasons"])
-                while not stop["reason"] and u["status"] == "pending" and (step := ladder(rung(u), n_retries, escalate)):
+                while not stop["reason"] and u["status"] == "pending" and (step := ladder(rung(u), n_retries, escalate, is_hard(uid))):
                     if u["attempts"] == 0 and seed and not seed["reasons"]:
                         c = {"files": seed["previous"], "problems": [], "requests": [], "model": "deterministic",
                              "cost": 0.0, "attempt": 0, "degraded": False}
@@ -469,7 +553,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
             accepted = [uid for uid, u in units.items() if u["status"] in ("accepted", "degraded")]
             try:
                 verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], residue, units, accepted,
-                                           model_role=role)
+                                           model_role=role, guidance=guidance(residue))
             except Exception as e:  # the tail agents are a bonus pass: never lose the workers' result to them
                 ctx.log(f"fixer: {role} agent crashed, keeping the result so far: {type(e).__name__}: {e}")
                 ctx.emit("agent_done", agent="__fixer__", unit="residue", error=f"{type(e).__name__}: {e}"[:200])
@@ -510,6 +594,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
     g.add_node("plan", plan_node)
     g.add_node("setup", setup_node)
     g.add_node("contract", contract_node)
+    g.add_node("triage", triage_node)
     g.add_node("migrate", migrate_node)
     g.add_node("fixer", fixer_node)
     g.add_node("finalize", finalize_node)
@@ -518,7 +603,8 @@ def build(ctx: RunContext, pack) -> StateGraph:
     g.add_edge("analyze", "plan")
     g.add_edge("plan", "setup")
     g.add_conditional_edges("setup", lambda s: "finalize" if s.get("stop_reason") else "contract", ["finalize", "contract"])
-    g.add_conditional_edges("contract", lambda s: "finalize" if s.get("stop_reason") else "migrate", ["finalize", "migrate"])
+    g.add_conditional_edges("contract", lambda s: "finalize" if s.get("stop_reason") else "triage", ["finalize", "triage"])
+    g.add_conditional_edges("triage", lambda s: "finalize" if s.get("stop_reason") else "migrate", ["finalize", "migrate"])
     g.add_edge("migrate", "fixer")
     g.add_edge("fixer", "finalize")
     g.add_edge("finalize", "report")

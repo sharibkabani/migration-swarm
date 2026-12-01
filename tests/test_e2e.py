@@ -92,8 +92,9 @@ def test_end_to_end_with_mocked_llm(tmp_path, monkeypatch):
     assert fin["tsc_errors"] == 0 and fin["allow_js"] is False and fin["remaining_js"] == []
     assert fin["tests_match_baseline"] and fin["tests"]["passed"] == 3
     assert fin["protected_changed"] == []
-    # 1 contract call + 4 units' first attempts (the cycle is one unit) + 1 retry + 1 steward call, all metered
-    assert report["cost"]["calls"] == len(FakeChat.calls) == 7
+    # contract + triage + 4 units' first attempts (the cycle is one unit) + 1 retry + 1 steward call, all metered
+    assert report["cost"]["calls"] == len(FakeChat.calls) == 8
+    assert "lead engineer planning a code migration" in FakeChat.calls[1] and "### lib/index.js" in FakeChat.calls[1]
     assert "declarations of: lib/constants.js" in FakeChat.calls[0]  # contract first, from every module
     assert report["cost"]["spent_usd"] > 0
     assert any("Compiler-inferred starting draft" in prompt and "// file: lib/format.ts" in prompt

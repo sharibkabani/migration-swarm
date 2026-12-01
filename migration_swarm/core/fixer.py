@@ -22,12 +22,12 @@ from langchain.agents import create_agent
 from langchain_core.messages import AIMessage
 from langgraph.errors import GraphRecursionError
 
-from migration_swarm.core import providers
+from migration_swarm.core import providers, runs
 from migration_swarm.core.budget import Usage
 
 
 async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], units: dict, accepted: list[str],
-              *, chat=None, model_role: str = "escalation") -> dict[str, dict]:
+              *, chat=None, model_role: str = "escalation", guidance: str = "") -> dict[str, dict]:
     """Returns {uid: verdict json (+ "files": the candidate)} for every unit the agent changed."""
     cfg = ctx.cfg
     fx = cfg.get("fixer") or {}
@@ -46,6 +46,8 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
         chat = providers.chat_model(model, fx.get("effort", "low"), int(cfg["max_output_tokens"]),
                                     int(cfg["api_max_retries"]))
     system, task, tools, collect = pack.fixer(ctx, setup, unit_files, residue, units)
+    if guidance:
+        task = guidance + "\n\n" + task
     tools = _serialized(tools)
     middleware = []
     if providers.supports_cache_control(model):  # the conversation grows every turn; cache it
@@ -64,6 +66,7 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
                     if isinstance(m, AIMessage) and m.usage_metadata:
                         steps += 1
                         ctx.meter.settle(0.0, model, Usage.from_langchain(m.usage_metadata), key="__fixer__")
+                        runs.write_status(ctx)  # persist spend every step: a killed run still records it
                         calls = ", ".join(c["name"] for c in m.tool_calls) or "done"
                         ctx.emit("agent_progress", agent="__fixer__", chars=steps, tail=f"step {steps}: {calls}")
             if ctx.meter.spent_usd - start > cap:

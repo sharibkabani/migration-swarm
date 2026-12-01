@@ -46,6 +46,9 @@ fixer:                 # tail agents: finish the units the one-shot workers coul
   max_usd: {worker: 0.4, escalation: 1.5}
   max_steps: 60
   effort: low                           # agent steps are mostly mechanical; thinking was ~60% of agent cost
+triage:                # one strong-model call: mark hard units (they start on the strong model) + guidance
+  enabled: true
+  max_hard_share: 0.25                  # at most this share of units marked hard
 schedule: optimistic   # optimistic: every unit starts at once against its imports' current interfaces;
                        # an accepted unit a later acceptance breaks is reopened. deps: wait for imports first.
 retries_before_escalation: 2

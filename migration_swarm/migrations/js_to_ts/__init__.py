@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from migration_swarm.core.context import RepoSpec, RunContext
@@ -72,6 +73,53 @@ def worker_prompt(ctx: RunContext, setup_info: dict, unit_files: list[str], retr
         dependents=dependents, retry=retry, degraded=degraded, package_types=setup_info.get("package_types"),
         npm=({p: setup_info["npm_exports"].get(p, {"unresolved": True})
               for f in unit_files for p in a.file_externals.get(f, [])} if "npm_exports" in setup_info else None))
+
+
+PATTERNS = {  # facts the triage model uses to spot units that are hard to type
+    "prototype methods": re.compile(r"\.prototype(\.\w+)?\s*=|\binherits\("),
+    "class": re.compile(r"^\s*(export\s+(default\s+)?)?class\s", re.M),
+    "instanceof guard on this": re.compile(r"this\s+instanceof"),
+    "dynamic property access": re.compile(r"\w\[[^\]'\"0-9]+\]\s*="),
+    "arguments object": re.compile(r"\barguments\b"),
+}
+
+
+def triage_context(ctx: RunContext, setup_info: dict, unit_files: dict[str, list[str]], limit_chars: int = 70000) -> str:
+    """A compact view of every unit for the triage model: size, dependents, patterns, inferred declarations."""
+    a = _analysis(ctx)
+    commit = setup_info["setup_commit"]
+    dependents = {f: 0 for f in a.files}
+    for f, ds in a.edges.items():
+        for d in ds:
+            dependents[d] = dependents.get(d, 0) + 1
+    order = sorted(unit_files, key=lambda u: -sum(dependents.get(f, 0) * 50 + a.loc.get(f, 0) for f in unit_files[u]))
+    per_unit = max(600, (limit_chars - 12000) // max(len(order), 1))
+    lines = [f"{len(a.files)} source files, {a.total_loc} lines, {len(unit_files)} units. Module style: {setup_info['module_style']}."]
+    npm = setup_info.get("npm_exports") or {}
+    if npm:
+        lines.append("Installed packages the code imports, with exported type names:")
+        lines += [f"- {p}@{e.get('version')}: " + (", ".join(e.get("types", [])[:40]) or "(no type declarations)")
+                  for p, e in sorted(npm.items())]
+    shared = ctx.workdir / setup_info["shared_types_path"]
+    if shared.exists():
+        lines.append(f"Shared types file `{setup_info['shared_types_path']}` (workers import it):\n```ts\n"
+                     f"{shared.read_text()[:5000]}\n```")
+    if setup_info.get("package_types"):
+        lines.append(f"The package ships hand-written declarations in `{setup_info['package_types']['path']}`.")
+    lines.append("Units, most depended-on first:")
+    own = judge_mod.deps_declarations(ctx, a.files, limit_chars=10**7, original=True)
+    for uid in order:
+        fs = unit_files[uid]
+        src = "\n".join(ctx.git("show", f"{commit}:{f}") for f in fs)
+        found = [name for name, rx in PATTERNS.items() if rx.search(src)]
+        imports = sorted({d for f in fs for d in a.edges.get(f, []) if d not in fs})
+        head = (f"### {uid} ({sum(a.loc.get(f, 0) for f in fs)} lines; imported by {sum(dependents.get(f, 0) for f in fs)} "
+                f"files; imports {', '.join(imports) or 'nothing local'}"
+                + (f"; patterns: {', '.join(found)}" if found else "") + ")")
+        dts = "\n".join(own.get(f, "") for f in fs)
+        room = per_unit - len(head)
+        lines.append(head + ("\n```ts\n" + dts[:room] + ("\n// ..." if len(dts) > room else "") + "\n```" if dts and room > 200 else ""))
+    return "\n\n".join(lines)
 
 
 def parse_worker_output(text: str, unit_files: list[str], previous: dict[str, str] | None = None,
