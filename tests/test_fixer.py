@@ -93,3 +93,34 @@ def test_fixer_rolls_back_everything_when_an_accepted_unit_regresses(tmp_path):
     assert ("reset", "-q", "--hard", "abc123") in git            # then everything is rolled back ...
     assert rounds[1] == (["bad.js"], ["ok.js", "other.js"])      # ... and the residue judged alone
     assert list(out) == ["bad.js"]
+
+
+def test_parallel_tool_calls_run_one_at_a_time_and_a_crash_still_judges_drafts(tmp_path):
+    import time
+    cfg = config.load(budget_usd=2.0)
+    ctx = RunContext("fx", "js-to-ts", tmp_path, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(2.0, cfg["prices"]))
+    ctx.git = lambda *a, **k: "HEAD"
+    ctx.llm = types.SimpleNamespace(model_for=lambda role: "anthropic:claude-sonnet-5-5", backend="api")
+    active, overlaps, drafts = [], [], {}
+
+    def edit(path: str) -> str:
+        """Edit."""
+        active.append(1)
+        overlaps.append(len(active) > 1)
+        time.sleep(0.05)
+        drafts[path] = "x"
+        active.pop()
+        return "ok"
+
+    pack = types.SimpleNamespace(
+        fixer=lambda *a: ("sys", "task", [edit], lambda: ({"a.js": {"files": dict(drafts)}}, {})),
+        judge=lambda c, s, uf, cands, acc, layer: {u: {"accepted": True, "reasons": [], "escapes": {}} for u in cands})
+    chat = Scripted(script=[
+        AIMessage(content="", tool_calls=[{"name": "edit", "args": {"path": p}, "id": p} for p in ("a", "b", "c")]),
+        # the next model call fails: the drafts made so far must still be judged
+    ])
+    out = asyncio.run(fixer.run(ctx, pack, {}, {"a.js": ["a.js"]}, ["a.js"], {}, [], chat=chat))
+    assert len(overlaps) == 3 and not any(overlaps)
+    assert out == {"a.js": {"accepted": True, "reasons": [], "escapes": {}}}
+    assert (tmp_path / "fixer_error.txt").exists()

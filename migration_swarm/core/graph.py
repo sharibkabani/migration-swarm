@@ -49,10 +49,10 @@ class RunState(TypedDict, total=False):
 def ladder(attempt: int, n: int, escalate: bool = True) -> tuple[str, bool] | None:
     """(model_role, degraded) for an attempt index, or None when the unit has exhausted the ladder.
     escalate=False: worker rungs only (a tail agent finishes what the workers cannot)."""
+    if not escalate:  # the last worker rung may use the lifted (degraded) budgets, e.g. a few more casts
+        return ("worker", attempt == n) if attempt <= n else None
     if attempt <= n:
         return "worker", False
-    if not escalate:
-        return None
     if attempt == n + 1:
         return "escalation", False
     if attempt == n + 2:

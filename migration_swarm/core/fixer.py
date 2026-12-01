@@ -14,6 +14,10 @@ Returns verdicts for those units; residue units always included.
 
 from __future__ import annotations
 
+import functools
+import threading
+import traceback
+
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage
 from langgraph.errors import GraphRecursionError
@@ -40,6 +44,7 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
         chat = providers.chat_model(model, cfg["effort"].get("escalation", "medium"), int(cfg["max_output_tokens"]),
                                     int(cfg["api_max_retries"]))
     system, task, tools, collect = pack.fixer(ctx, setup, unit_files, residue, units)
+    tools = _serialized(tools)
     middleware = []
     if providers.supports_cache_control(model):  # the conversation grows every turn; cache it
         from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
@@ -64,6 +69,9 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
                 break
     except GraphRecursionError:
         why = "step cap"
+    except Exception as e:  # drafts made so far are still judged below; the judge is the safety net
+        why = f"error: {type(e).__name__}: {e}"[:200]
+        (ctx.run_dir / "fixer_error.txt").write_text(traceback.format_exc())
     spent = ctx.meter.spent_usd - start
     ctx.log(f"fixer: stopped ({why}) after {steps} model calls, ${spent:.2f}")
     ctx.emit("agent_done", agent="__fixer__", unit="residue", cost_usd=round(spent, 4), error=None if why == "done" else why)
@@ -87,3 +95,17 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
     ctx.git("reset", "-q", "--hard", pre)
     only = {u: c for u, c in candidates.items() if u in residue}
     return pack.judge(ctx, setup, unit_files, only, accepted, 99) if only else {}
+
+
+def _serialized(tools: list) -> list:
+    """The agent may call several tools at once and LangChain runs them in parallel threads; pack tools share
+    drafts and the working tree, so run them one at a time."""
+    lock = threading.Lock()
+
+    def wrap(fn):
+        @functools.wraps(fn)
+        def locked(*a, **k):
+            with lock:
+                return fn(*a, **k)
+        return locked
+    return [wrap(t) if callable(t) and not hasattr(t, "invoke") else t for t in tools]
