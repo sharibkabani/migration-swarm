@@ -157,6 +157,9 @@ def build(ctx: RunContext, pack) -> StateGraph:
                     "model_call_s": elapsed}
         elapsed = round(time.monotonic() - started, 3)
         runs.write_status(ctx)  # persist spend now, so a crash before judging still counts this call
+        replies = ctx.run_dir / "replies"  # raw replies: the only way to debug unparseable output after the fact
+        replies.mkdir(exist_ok=True)
+        (replies / f"{uid.replace('/', '__')}.{n}.txt").write_text(f"stop_reason: {r.stop_reason}\n\n{r.text}")
         outcomes = {}
         out_files, requests, problems = pack.parse_worker_output(r.text, files, (retry or {}).get("previous"),
                                                                  outcomes=outcomes)
