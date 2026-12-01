@@ -384,3 +384,5 @@ Design, core only:
   the cheap agent's drafts. Agent steps run at `fixer.effort: low`. On yup, Sonnet's thinking output was ~60% of
   the agent's $1.41, while cache reads were ~15%. The agent's first message carries a `check()` result, so it skips
   a round trip.
+  Measured on yup: the Haiku agent ($0.05, 14 calls) fixed none of the 3 leftovers and added ~4 minutes, so the
+  default is now `fixer.agents: [escalation]`.

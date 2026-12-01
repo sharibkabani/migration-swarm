@@ -408,7 +408,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
         if state.get("stop_reason") or not getattr(pack, "fixer", None) or not fx.get("enabled", True):
             return {}
         units = dict(state["units"])
-        for role in fx.get("agents", ["worker", "escalation"]):
+        for role in fx.get("agents", ["escalation"]):
             residue = [uid for uid, u in units.items() if u["status"] == "failed"]
             if not residue:
                 break

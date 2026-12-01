@@ -142,6 +142,7 @@ def test_cheap_agent_then_strong_agent_which_starts_from_the_cheap_agents_draft(
     rd = tmp_path / "run"
     rd.mkdir()
     cfg = config.load(budget_usd=2.0)
+    cfg["fixer"]["agents"] = ["worker", "escalation"]  # the optional cheap-agent-first ladder
     ctx = RunContext("ladder", "js-to-ts", rd, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
                      cfg, CostMeter(2.0, cfg["prices"]))
     ctx.git = lambda *a, **k: "HEAD"

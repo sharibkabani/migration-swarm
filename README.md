@@ -25,8 +25,8 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design.
     original paths, with bisection to attribute test regressions to specific files).
 - **Cost- and latency-efficient parallelism.** Cheap worker models convert files concurrently (all at
   once against their imports' current interfaces, reopening a file when a later acceptance breaks it).
-  The few files they cannot finish go to tool-using tail agents, a cheap one first and then a strong one,
-  which iterate with the judge's own checks. Cross-file types are coordinated through a shared contract,
+  The few files they cannot finish go to a tool-using tail agent on the strong model, which iterates with
+  the judge's own checks. Cross-file types are coordinated through a shared contract,
   and hard USD spend caps come with checkpointed resume.
 - **Reproducible, apples-to-apples benchmarking.** Evaluate the swarm alongside `ts-migrate` and
   single-agent/subagent baselines across real open-source repositories, comparing strict cleanliness,
@@ -46,9 +46,9 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design.
   grouping, optimistic scheduling (every unit starts at once; a unit broken by a later acceptance is
   reopened), per-unit write/judge/retry ladders on the cheap model, an up-front shared contract designed
   by the strong model, and **tail agents**: host-side tool-using agents (LangChain `create_agent`, any
-  provider). A cheap one runs first, then a strong one. They finish the units the workers could not and
-  may adjust accepted units. Their changes are judged as one set and rolled back entirely if anything
-  regresses. Also: prompt caching across retries, hard USD budget metering, raw-reply logs, and
+  provider) on the strong model, optionally preceded by a cheap one. It finishes the units the workers
+  could not and may adjust accepted units. Its changes are judged as one set and rolled back entirely if
+  anything regresses. Also: prompt caching across retries, hard USD budget metering, raw-reply logs, and
   `status` / `watch` / `cancel` / `resume` support.
 - **JS → TS migration pack (`migration_swarm/migrations/js_to_ts/`)** — `dependency-cruiser`
   analysis, deterministic baseline setup gate, pinned TypeScript 6.0.3 Docker tools image, shadow-build
@@ -105,8 +105,8 @@ Also measured: a single interactive Codex session (`2026-11-27-codex`, unmetered
 ### What's Next
 
 - Cut tail-agent cost and time further. On yup the Sonnet tail agent is still $1.12 of $1.35 and most of the
-  wall time. The Haiku agent fixed nothing there, so skip it for files Haiku workers already failed with real
-  type errors (not just over the cast budget).
+  wall time. The Haiku agent fixed nothing there, so it is now off by default
+  (`fixer.agents: [worker, escalation]` turns it back on); not yet re-measured.
 - Raise type quality (fewer casts and degraded files, closer to ground truth) without losing the cost lead.
 - Run the full multi-repo benchmark (3 runs per cell, all systems) once the pilots hold up.
 - Validate Gemini and OpenAI providers on real runs, and add migration packs beyond `js-to-ts`
