@@ -21,7 +21,14 @@ def estimate_cost(cfg: dict, files: list[str], workdir) -> tuple[float, float]:
 
     low = cost(worker, tok * 1.2, n * 1.2) + cost(esc, tok * 0.15, n * 0.15)
     high = cost(worker, tok * 2.5, n * 2.5) + cost(esc, tok * 0.8, n * 0.8)
-    return round(low, 4), round(min(high, cfg["budget_usd"]), 4)
+    # contract and triage: two strong-model calls that read declarations of the whole repo
+    lead = price_usage(cfg["prices"], cfg["models"].get("steward", esc), Usage(input_tokens=int(tok * 1.2) + 8000,
+                                                                             output_tokens=8000))
+    fx = cfg.get("fixer") or {}
+    caps = fx.get("max_usd", 1.5)
+    tail = sum(float(caps.get(r, 1.5) if isinstance(caps, dict) else caps) for r in fx.get("agents", ["escalation"])) \
+        if fx.get("enabled", True) else 0.0  # the tail agent may use up to its cap
+    return round(low + lead, 4), round(min(high + lead + tail, cfg["budget_usd"]), 4)
 
 
 def build(ctx, analysis: dict, layers: list[list[str]], unit_files: dict[str, list[str]]) -> dict:

@@ -225,7 +225,8 @@ def plan_view(it: intent_mod.Intent, state: dict, cfg: dict, ctx, repo: Path) ->
 
 
 ICON = {"accepted": ("✓", OK), "degraded": ("◐", WARN), "rejected": ("↻", WARN), "failed": ("✗", BAD)}
-PHASE_LABEL = {"analyze": "Analyzing", "plan": "Planning", "setup": "Setting up", "migrate": "Migrating",
+PHASE_LABEL = {"analyze": "Analyzing", "plan": "Planning", "setup": "Setting up", "contract": "Designing shared types",
+               "triage": "Triaging", "migrate": "Migrating", "fixer": "Finishing hard files",
                "finalize": "Finalizing", "done": "Done", "setup_failed": "Setup failed", "declined": "Cancelled"}
 
 
