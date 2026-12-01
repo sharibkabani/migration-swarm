@@ -267,13 +267,15 @@ def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list
     return verdicts
 
 
-def deps_declarations(ctx: RunContext, deps: list[str], limit_chars: int = 60000) -> dict[str, str]:
-    """Current .d.ts of each dependency (from the latest emit; accurate for migrated deps)."""
+def deps_declarations(ctx: RunContext, deps: list[str], limit_chars: int = 60000,
+                      original: bool = False) -> dict[str, str]:
+    """Current .d.ts of each dependency (from the latest emit; accurate for migrated deps). original=True reads
+    only the declarations inferred from the original JavaScript."""
     out: dict[str, str] = {}
     used = 0
     for js in deps:
         d = ctx.run_dir / "emit" / re.sub(r"\.(c|m)?js$", lambda m: f".d.{m.group(1) or ''}ts", js)
-        if not d.exists():
+        if original or not d.exists():
             d = ctx.run_dir / "orig_emit" / re.sub(r"\.(c|m)?js$", lambda m: f".d.{m.group(1) or ''}ts", js)
         if not d.exists():
             continue

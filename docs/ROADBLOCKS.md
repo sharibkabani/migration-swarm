@@ -1,0 +1,121 @@
+# Roadblocks and how to approach them (2026-12-01)
+
+Findings come from the saved logs of the paid pilot runs on cheerio and yup (`evals/js-to-ts/`). The yup runs
+`2026-11-30-yup-v3` and `-v4` also kept every raw model reply (`runs/<id>/replies/`). No new paid runs were
+made for this note. Status: **done** means implemented and tested with mocked models, but not yet measured on a
+real run. **Open** means not implemented.
+
+## Where the time and money go (yup, `2026-11-30-yup-v4`: success, $1.35, 1,285 s)
+
+| phase | time | cost |
+|---|---:|---:|
+| setup and contract | 47 s | ~$0.03 |
+| Haiku workers and judge (migrate) | 723 s | ~$0.18 |
+| Sonnet tail agent (3 leftover files) | 505 s | $1.12 |
+| finalize | 10 s | – |
+
+Worker outcomes across all 48 Haiku attempts: 23 accepted, 20 type errors, 3 cut off at the output limit, 1
+with no usable output, and 1 rejected only for going over the escape budget.
+
+---
+
+## 1. `this` is typed `{}` in prototype-based classes (the main cause of type errors)
+
+**Evidence.** TS2339 ("property does not exist on type") makes up 65 of the error lines. 46 of those are on type
+`{}`: methods whose `this` TypeScript cannot type. Most are in `mixed.js` (28) and `string.js` (14). yup defines
+its schema "classes" the pre-ES6 way, as `const proto = (SchemaType.prototype = { ... })` and
+`inherits(StringSchema, MixedSchema, { ... })`.
+
+**Constraint.** Converting to `class` changes the emitted JavaScript, which the judge rejects. It also changes
+runtime behaviour: class methods are non-enumerable, and classes cannot be called without `new`.
+`ThisType<T>` only applies to contextually typed object literals, so it does not help here.
+
+**Approach (done).** Keep the function. Declare `interface Foo { ... }`, which merges with the function's name,
+and give the constructor and each prototype method a `this: Foo` parameter. Those parameters are erased at
+emit. We checked yup's exact patterns with the pinned TypeScript: zero strict errors, and the emitted JavaScript
+is unchanged. Workers now get this as rule 7. They also get **their own file's declarations as TypeScript infers
+them from the JavaScript**. For a constructor function those list the instance's fields and methods as a
+`declare class`, which is exactly the interface the worker needs to write.
+
+**Next (open).** Generate the interface and `this:` parameters deterministically from the inferred declarations
+(as a codemod in the inference step), so the model only refines types. That would follow the
+deterministic-first, LLM-for-the-rest pattern.
+
+## 2. The judge is a serial bottleneck
+
+**Evidence.** On yup the judge was busy for 445 of the 723 s of the migrate phase (62%), while up to 8 workers
+waited on one lock. 25 test runs took 227 s (about 9 s each); type-checks took most of the rest. On cheerio, with
+a faster test suite, the share was 21%.
+
+**Approach (done): batch judging, as in a merge queue.** Candidates that arrive while the judge is busy are judged
+together in one round: one type-check and one test run. The pack's `judge_round` already bisects when tests fail,
+so a bad candidate costs about log₂(batch) extra runs. Tests rarely fail once the static checks pass, which is
+when merge-queue batching pays off (see [Mergify](https://mergify.com/learn/merge-queue/batching) and
+[Trunk](https://docs.trunk.io/merge-queue/concepts/batching)). The batch is capped at `judge_batch_max: 8`.
+Candidates that are rejected statically never reach the tests.
+
+**Next (open).** Run the type-check of one batch while the previous batch's tests run. Also run the judge in
+several workspaces (copies of the tree), so independent batches can be judged in parallel.
+
+## 3. Large files get cut off at the output limit
+
+**Evidence.** On yup, 3 of 48 attempts were cut off. Twice it was the *first* attempt, on the biggest files
+(`mixed.js`, `object.js`). In one, the model replied "the draft's annotations were wrong in several places, so I
+rewrote the file in full" despite the edit-format instruction, ran out of tokens, and produced nothing usable.
+
+**Approaches.**
+- *(open)* Enforce edits for large files. Aider's measurements show search/replace is the efficient format, and
+  whole-file output both costs more and limits file size
+  ([Aider edit formats](https://aider.chat/docs/more/edit-formats.html),
+  [unified diffs](https://aider.chat/docs/unified-diffs.html)). Above a size threshold, drop the "or return the
+  whole file" escape hatch from the prompt, and let the parser reject unfinished whole-file blocks quickly.
+- *(open)* Split large files into function-level chunks, with skeleton first and bodies after. The C→Rust work
+  ([EvoC2Rust](https://arxiv.org/pdf/2508.04295)) uses this to stay within output limits.
+- *(already in place)* Edits that are complete before the cut-off point are applied.
+
+## 4. The tail agent dominates cost and time
+
+**Evidence.** $1.12 of $1.35 and 505 s of 1,285 s on yup: 21 Sonnet steps, about 3.4k output tokens and about
+24 s per step. A Haiku agent fixed none of the 3 leftovers, so it is now off by default.
+
+**Approaches (open).**
+- *Fewer round trips.* SWE-agent's interface design found that concise feedback and guarded edits help agents.
+  Its edit command runs a linter and refuses syntactically broken edits
+  ([SWE-agent ACI](https://princeton-nlp.github.io/SWE-agent/background/aci),
+  [paper](https://arxiv.org/pdf/2405.15793)). For us: have `edit_file` return the file's new diagnostics, so an
+  edit and its check cost one step instead of two.
+- *Shrink what goes to the agent at all.* Problems 1 and 3 cause most of the leftovers. Every file the workers
+  finish saves about $0.37 of agent time.
+- *Start the agent earlier.* It waits until every worker is done. It could take a unit as soon as that unit runs
+  out of worker attempts, which overlaps its 505 s with the workers' 723 s. This needs care, because it edits
+  files the workers are still judging.
+
+## 5. Type quality is below a single agent's
+
+**Evidence.** On cheerio the maintainers' types match 7% of exported declarations with the swarm, against 31%
+with Claude Code. The swarm also uses 31–42 casts per kLOC, against 23–30 for Claude Code, and degraded files
+keep a few `any`.
+
+**Approaches.**
+- *(done for shipped types)* Show the package's own hand-written declarations (package.json `types`).
+- *(open)* Use **DefinitelyTyped** declarations of the package itself when it ships none. yup 0.31 had
+  `@types/yup` 0.29, written by the community before yup moved to TypeScript. These are the closest public
+  description of the intended API.
+- *(open)* Let the tail agent also improve degraded files, within a small budget.
+
+## 6. Shared types drift as files migrate
+
+**Evidence.** The up-front contract compiled when it was written, but once `ValidationError.js` was migrated it
+reported `Cannot use namespace 'ValidationError' as a type`, in 5 places. The shared file belongs to no unit, so
+no worker is asked to fix it.
+
+**Approach (open).** Treat the shared types file as its own unit in the collateral and reopen logic, so the
+steward is asked to repair it when an acceptance breaks it.
+
+## 7. Model replies with nothing usable
+
+**Evidence.** On the older yup run most Sonnet escalations returned no file and no applicable edits. Raw replies
+are now saved. In the new design only 1 of 48 worker attempts had no usable output, and it was a cut-off, which
+is problem 3.
+
+**Approach.** Keep logging raw replies, and classify failures from them before changing the format.

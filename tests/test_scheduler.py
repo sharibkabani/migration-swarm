@@ -145,3 +145,44 @@ def test_optimistic_repairs_a_unit_that_had_used_up_its_ladder(tmp_path):
     assert roles[n + 3] == "escalation"   # the repair after dep.js broke it uses the escalation rung
     units = json.loads((rd / "units.json").read_text())
     assert units["use.js"]["repairs"] == 1 and units["use.js"]["status"] in ("accepted", "degraded")
+
+
+def test_candidates_that_arrive_while_the_judge_is_busy_are_judged_in_one_batch(tmp_path):
+    import types
+    from migration_swarm.core import config
+    from migration_swarm.core.budget import CostMeter
+    from migration_swarm.core.context import RepoSpec, RunContext
+
+    class FakeLLM:
+        def model_for(self, role):
+            return f"fake:{role}"
+
+        async def complete(self, role, system, user, *, key, **_):
+            await asyncio.sleep(0.01 if key == "a.js" else 0.05)  # a.js first; b, c, d arrive while it is judged
+            return types.SimpleNamespace(text="", stop_reason="end_turn", cost_usd=0.0, model="fake:worker",
+                                         usage=types.SimpleNamespace(prompt_tokens=1, output_tokens=1))
+
+    rd, wd = tmp_path / "run", tmp_path / "work"
+    rd.mkdir(); wd.mkdir()
+    cfg = config.load(budget_usd=1.0, concurrency=8)
+    ctx = RunContext("batch", "js-to-ts", rd, wd, str(wd), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(1.0, cfg["prices"]))
+    ctx.llm = FakeLLM()
+    batches = []
+
+    def judge(_c, _s, _uf, cands, _a, _l):
+        batches.append(sorted(cands))
+        time.sleep(0.2)  # a slow judge (type-check + tests)
+        return {u: {"accepted": True, "reasons": [], "escapes": {}} for u in cands}
+
+    files = ["a.js", "b.js", "c.js", "d.js"]
+    pack = types.SimpleNamespace(
+        ESCAPE_KEYS=[], judge=judge, finalize=lambda _c, _s: {}, setup=lambda _c: {},
+        analyze=lambda _c: {"files": files, "edges": {f: [] for f in files}, "loc": {f: 1 for f in files},
+                            "total_loc": 4, "cycles": []},
+        worker_prompt=lambda *a: ("sys", "u"),
+        parse_worker_output=lambda text, exp, prev, outcomes=None: ({f.replace(".js", ".ts"): "x" for f in exp}, [], []))
+    asyncio.run(graph.execute(ctx, pack))
+    assert batches == [["a.js"], ["b.js", "c.js", "d.js"]]   # two judge rounds for four candidates
+    rep = json.loads((rd / "report.json").read_text())
+    assert rep["result"]["files_by_status"] == {"accepted": 4}

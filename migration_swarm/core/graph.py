@@ -180,8 +180,13 @@ def build(ctx: RunContext, pack) -> StateGraph:
         return {"files": out_files, "problems": problems, "requests": requests, "model": r.model, "cost": r.cost_usd,
                 "attempt": n, "degraded": degraded, "model_call_s": elapsed}
 
-    def settle(uid: str, u: dict, c: dict, unit_files: dict, k: int, accepted_units: list[str]) -> tuple[dict, list]:
-        """Apply one candidate to its unit: record errors, or judge it. Returns (unit, shared-type requests)."""
+    def needs_judge(c: dict) -> bool:
+        return not c.get("error") and not (c["problems"] and not c["files"])
+
+    def settle(uid: str, u: dict, c: dict, unit_files: dict, k: int, accepted_units: list[str],
+               verdict: dict | None = None) -> tuple[dict, list]:
+        """Apply one candidate to its unit: record errors, or judge it (or use `verdict` from a batch).
+        Returns (unit, shared-type requests)."""
         u = dict(u)
         if "model_call_s" in c:
             u["model_call_s"] = round(u.get("model_call_s", 0) + c["model_call_s"], 3)
@@ -195,8 +200,10 @@ def build(ctx: RunContext, pack) -> StateGraph:
                                             "reasons": [c["detail"]] if c.get("error") else c["problems"],
                                             "output_files": None}]
         else:
-            ctx.emit("judge_start", layer=k, units=[uid])
-            v = pack.judge(ctx, setup_of["setup"], unit_files, {uid: c}, accepted_units, k)[uid]
+            if verdict is None:
+                ctx.emit("judge_start", layer=k, units=[uid])
+                verdict = pack.judge(ctx, setup_of["setup"], unit_files, {uid: c}, accepted_units, k)[uid]
+            v = verdict
             reasons = [*c["problems"], *v["reasons"]] if not v["accepted"] else v["reasons"]
             u["history"] = [*u["history"], {"attempt": c["attempt"], "model": c["model"], "degraded": c["degraded"],
                                             "reasons": reasons, "escapes": v["escapes"],
@@ -310,6 +317,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
                 ev.set()
 
         optimistic = ctx.cfg.get("schedule", "deps") == "optimistic"
+        batch_max = int(ctx.cfg.get("judge_batch_max", 8))
         spawned: set = set()
 
         def reopen(collateral: dict, by: str) -> None:
@@ -330,6 +338,58 @@ def build(ctx: RunContext, pack) -> StateGraph:
                 status_of[uid] = "pending"
                 ctx.log(f"unit {uid}: reopened; accepting {by} broke it")
                 spawned.add(asyncio.create_task(run_unit(uid)))
+
+        # Batch judging (a merge queue): candidates that arrive while the judge is busy are judged together in
+        # one round (one type-check, one test run; the pack bisects only if tests fail). On yup, per-candidate
+        # judging kept the judge busy 62% of the migrate phase while workers queued for it.
+        queue: list = []
+        judging = {"on": False}
+        loop = asyncio.get_running_loop()
+
+        async def judged(uid: str, u: dict, c: dict) -> tuple[dict, list]:
+            fut = loop.create_future()
+            queue.append((uid, u, c, fut))
+            if not judging["on"]:
+                judging["on"] = True
+                spawned.add(asyncio.create_task(judge_loop()))
+            return await fut
+
+        def settle_batch(batch: list, accepted: list[str]) -> list:
+            need = {uid: c for uid, _, c, _ in batch if needs_judge(c)}
+            verdicts = {}
+            if need:
+                k = min(units[uid].get("layer", 0) for uid in need)
+                ctx.emit("judge_start", layer=k, units=list(need))
+                verdicts = pack.judge(ctx, setup_of["setup"], unit_files, need, accepted, k)
+            return [settle(uid, u, c, unit_files, u.get("layer", 0), accepted, verdicts.get(uid)) for uid, u, c, _ in batch]
+
+        async def judge_loop() -> None:
+            batch: list = []
+            try:
+                while queue:
+                    batch = queue[:batch_max]
+                    del queue[:len(batch)]
+                    async with judge_lock:
+                        accepted = [x for x, st in status_of.items() if st in ("accepted", "degraded")]
+                        results = await asyncio.to_thread(settle_batch, batch, accepted)
+                        for (uid, _, _, _), (u, _) in zip(batch, results):
+                            collateral = u.pop("_collateral", None)
+                            units[uid] = u
+                            status_of[uid] = u["status"]
+                            if optimistic and collateral:
+                                reopen(collateral, uid)
+                        save()
+                    for (_, _, _, fut), res in zip(batch, results):
+                        fut.set_result(res)
+                    batch = []
+            except BaseException as e:
+                for _, _, _, fut in batch + queue:
+                    if not fut.done():
+                        fut.set_exception(e)
+                queue.clear()
+                raise
+            finally:
+                judging["on"] = False  # no await between the empty-queue check and here: nothing can be missed
 
         async def run_unit(uid: str) -> None:
             waiting_since = time.monotonic()
@@ -363,15 +423,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
                     if c.get("error") in ("budget", "cancelled", "plan_limit"):  # not an attempt; unit stays pending
                         halt(c["error"])
                         return
-                    async with judge_lock:
-                        accepted = [x for x, st in status_of.items() if st in ("accepted", "degraded")]
-                        u, new = await asyncio.to_thread(settle, uid, u, c, unit_files, u.get("layer", 0), accepted)
-                        collateral = u.pop("_collateral", None)
-                        units[uid] = u
-                        status_of[uid] = u["status"]
-                        if optimistic and collateral:
-                            reopen(collateral, uid)
-                        save()
+                    u, new = await judged(uid, u, c)
                     requests += new
             if stop["reason"]:
                 return

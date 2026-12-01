@@ -8,7 +8,8 @@ first supported migration is **JavaScript → strict TypeScript** (`js-to-ts`).
 
 *A run on [yup](https://github.com/jquense/yup) about 3.5 minutes in: 17 of 26 files done, $0.07 spent.*
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design.
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design and
+[`docs/ROADBLOCKS.md`](docs/ROADBLOCKS.md) for the open problems, with evidence and approaches.
 
 ## Goals
 
@@ -63,7 +64,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design.
   Claude Pro/Max plan logins (with rate-limit pause/resume), multi-provider wiring (Claude, Gemini,
   OpenAI — Gemini and OpenAI are wired but not yet benchmarked), `uv`/`pip` packaging, stdio MCP
   server (`migration-swarm mcp`), and Claude Code plugin/skill (`.claude-plugin/`).
-- **Test coverage** — 48 non-Docker unit/integration tests covering planning, scheduling (optimistic
+- **Test coverage** — 49 non-Docker unit/integration tests covering planning, scheduling (optimistic
   starts, reopen/repair), edits, inference, tail agents (tool serialization, rollback, the cheap-then-strong
   order), judge/cheat detection, budget caps, resume, interactive flow, and the MCP server. 11 more
   Docker-marked tests include end-to-end runs where the tail agent uses the real pack tools.

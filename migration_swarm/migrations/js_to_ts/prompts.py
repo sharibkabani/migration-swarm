@@ -35,7 +35,8 @@ WORKER_SYSTEM = """You convert JavaScript modules to strict TypeScript, one modu
 {module_rules}
 4. Only import type names that exist: for npm packages, use the exported names listed in the request (taken from the installed type declarations); if a name you want is not listed, derive the type instead (`ReturnType<typeof fn>`, `Parameters<...>`, indexed access) or declare a local interface. Types of other project modules are given as declarations. Reuse them via `import type`; do not redeclare them. The declarations of not-yet-migrated modules are inferred from JavaScript and may be loose; type your side precisely anyway.
 5. If a type is shared by several modules and does not exist yet, declare it locally and also request it from the shared-types steward (it will be added to `{shared_path}` for later modules).
-6. Keep comments and JSDoc. You may turn JSDoc types into TypeScript types."""
+6. Keep comments and JSDoc. You may turn JSDoc types into TypeScript types.
+7. Constructor functions with prototype methods (`function Foo() {{...}}`, `Foo.prototype.bar = function () {{...}}` or `Foo.prototype = {{...}}`) stay functions; converting them to a class changes the emitted JavaScript. Declare `interface Foo {{ ...instance fields and methods... }}` (it merges with the function's name) and give the constructor and every prototype method a `this: Foo` first parameter. `this` parameters are erased, so the emitted JavaScript is unchanged. The inferred declarations of this file list the instance shape TypeScript sees."""
 
 FULL_FORMAT = """Reply with exactly this format and nothing else:
 ```ts
@@ -111,13 +112,19 @@ def ts_name(js: str) -> str:
 
 def worker_messages(*, style: str, shared_path: str, files: dict[str, str], deps_dts: dict[str, str],
                     shared_types: str | None, dependents: list[str], retry: dict | None, degraded: bool,
-                    npm: dict[str, dict] | None = None, package_types: dict | None = None) -> tuple[str, list[str]]:
+                    npm: dict[str, dict] | None = None, package_types: dict | None = None,
+                    own_dts: dict[str, str] | None = None) -> tuple[str, list[str]]:
     system = WORKER_SYSTEM.format(module_rules=MODULE_RULES[style], shared_path=shared_path)
     parts = []
     targets = ", ".join(f"`{f}` -> `{ts_name(f)}`" for f in files)
     parts.append(f"Convert {targets}." + (" These files import each other (an import cycle); convert them together." if len(files) > 1 else ""))
     for path, src in files.items():
         parts.append(f"Original JavaScript:\n```js\n// file: {path}\n{src}\n```")
+    if own_dts:
+        parts.append("How TypeScript sees this file today: declarations inferred from the JavaScript (loose; use them "
+                     "for the shape of instances and exports, then type precisely):")
+        for path, dts in own_dts.items():
+            parts.append(f"```ts\n// inferred declarations of: {path}\n{dts}\n```")
     if deps_dts:
         parts.append("Declarations of the project modules it imports:")
         for path, dts in deps_dts.items():
