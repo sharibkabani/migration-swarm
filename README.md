@@ -81,10 +81,10 @@ and no protected-test changes.
 | **Swarm** (`2026-11-30-swarm-fixer`) | cheerio | ✓ | 13/13 | 0 | 693/693 | 4.5 | 42.2 | 7% | **$1.58** | **12m 12s** |
 | `ts-migrate` (3 runs) | yup | ✗ | 26/26 | 9.0 | 572/572 | 160 | – | 1% | $0.00 | 9 s |
 | Claude Code single agent (Sonnet 5.5) | yup | ✓ | 26/26 | 0 | 572/572 | 0 | 29.6 | 4% | **$1.56** | **15m 21s** |
-| **Swarm** (`2026-11-30-yup-v3`) | yup | ✓ | 26/26 | 0 | 572/572 | 4.7 | 35.4 | 6% | $1.64 | 17m 10s |
+| **Swarm** (`2026-11-30-yup-v4`) | yup | ✓ | 26/26 | 0 | 572/572 | 5.3 | 31.1 | 4% | **$1.35** | 21m 25s |
 
-Against a single Claude Code agent, the swarm is 45% cheaper and 42% faster on cheerio, and roughly even on
-yup. Both systems pass every check. Where the swarm is weaker is type quality: it uses more casts, keeps a
+Against a single Claude Code agent, the swarm is 45% cheaper and 42% faster on cheerio. On yup it is 13%
+cheaper but 40% slower. Both systems pass every check. Where the swarm is weaker is type quality: it uses more casts, keeps a
 few `any` in degraded files (the last worker try may exceed the escape budgets), and matches the
 maintainers' types less often on cheerio (7% vs 31%).
 
@@ -97,14 +97,16 @@ How we got here, measured on these repos:
 | Reopen/repair units broken by later acceptances | no leftover strict errors from late interface changes |
 | Tail agent instead of one-shot Sonnet escalations | yup from 25/26 files and $2.63 → full success at $1.64 |
 | Serialized agent tools; drafts judged even after an agent error | fixed a crash that lost an agent's $0.80 of work |
+| Cheap-model agent before the strong one; low effort for agent steps | yup $1.64 → $1.35, but 1,030 s → 1,285 s: the Haiku agent ($0.05) fixed none of the 3 leftovers, so it only added time |
 
 Also measured: a single interactive Codex session (`2026-11-27-codex`, unmetered) migrated cheerio in
 5m 20s with 34% GT equivalence. It is not a comparable controlled run.
 
 ### What's Next
 
-- Cut tail-agent cost further: a cheap-model agent first and low thinking effort are committed and being
-  measured. On yup the strong agent was 85% of the cost, and about 60% of that was thinking output.
+- Cut tail-agent cost and time further. On yup the Sonnet tail agent is still $1.12 of $1.35 and most of the
+  wall time. The Haiku agent fixed nothing there, so skip it for files Haiku workers already failed with real
+  type errors (not just over the cast budget).
 - Raise type quality (fewer casts and degraded files, closer to ground truth) without losing the cost lead.
 - Run the full multi-repo benchmark (3 runs per cell, all systems) once the pilots hold up.
 - Validate Gemini and OpenAI providers on real runs, and add migration packs beyond `js-to-ts`
