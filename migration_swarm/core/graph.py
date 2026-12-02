@@ -577,6 +577,9 @@ def build(ctx: RunContext, pack) -> StateGraph:
             try:
                 verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], residue, units, accepted,
                                            model_role=role, guidance=guidance(residue))
+            except BudgetExceeded as e:  # out of budget or plan time: a clean stop, resumable after more of either
+                ctx.log(f"fixer: {role} agent stopped: {e}")
+                return {"units": units, "stop_reason": "plan_limit" if isinstance(e, PlanLimitReached) else "budget"}
             except Exception as e:  # the tail agents are a bonus pass: never lose the workers' result to them
                 ctx.log(f"fixer: {role} agent crashed, keeping the result so far: {type(e).__name__}: {e}")
                 ctx.emit("agent_done", agent="__fixer__", unit="residue", error=f"{type(e).__name__}: {e}"[:200])
@@ -611,6 +614,9 @@ def build(ctx: RunContext, pack) -> StateGraph:
             try:
                 verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], [uid], units, accepted,
                                            guidance=guidance([uid]), keep=frozenset({uid}), max_usd=polish_left)
+            except BudgetExceeded as e:
+                ctx.log(f"fixer: polish stopped: {e}")
+                break
             except Exception as e:
                 ctx.log(f"fixer: polish of {uid} crashed, keeping it degraded: {type(e).__name__}: {e}")
                 verdicts = {}

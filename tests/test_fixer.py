@@ -132,8 +132,8 @@ def test_cheap_agent_then_strong_agent_which_starts_from_the_cheap_agents_draft(
     class FakeLLM:
         backend = "api"
 
-        def model_for(self, role):
-            return f"anthropic:{role}"
+        def model_for(self, role):  # real model names: agent steps are priced
+            return "anthropic:claude-haiku-5-5" if role == "worker" else "anthropic:claude-sonnet-5-5"
 
         async def complete(self, role, system, user, *, key, model_role=None, **_):
             return types.SimpleNamespace(text="", stop_reason="end_turn", cost_usd=0.0, model="fake",
@@ -183,7 +183,11 @@ def test_on_the_plan_backend_the_agent_runs_through_the_agent_sdk(tmp_path, monk
     ctx = RunContext("fx", "js-to-ts", tmp_path, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
                      cfg, CostMeter(2.0, cfg["prices"]))
     ctx.git = lambda *a, **k: "HEAD"
-    ctx.llm = types.SimpleNamespace(model_for=lambda role: "anthropic:claude-sonnet-5-5", backend="plan")
+    async def no_wait():
+        return None
+
+    ctx.llm = types.SimpleNamespace(model_for=lambda role: "anthropic:claude-sonnet-5-5", backend="plan",
+                                    wait_for_plan=no_wait, note_plan_limit=lambda e: None)
     drafts = {}
 
     def write_file(path: str, content: str) -> str:
@@ -230,8 +234,8 @@ def test_polish_tightens_degraded_units_one_at_a_time_and_keeps_each_success(tmp
     class FakeLLM:
         backend = "api"
 
-        def model_for(self, role):
-            return f"anthropic:{role}"
+        def model_for(self, role):  # real model names: agent steps are priced
+            return "anthropic:claude-haiku-5-5" if role == "worker" else "anthropic:claude-sonnet-5-5"
 
         async def complete(self, role, system, user, *, key, model_role=None, **_):
             return types.SimpleNamespace(text="", stop_reason="end_turn", cost_usd=0.0, model="fake",
@@ -271,3 +275,45 @@ def test_polish_tightens_degraded_units_one_at_a_time_and_keeps_each_success(tmp
     units = json.loads((rd / "units.json").read_text())
     assert units["a.js"]["status"] == "accepted" and units["a.js"]["model"] == "agent:polish"
     assert units["b.js"]["status"] == "degraded"
+
+
+def test_plan_limit_pauses_the_agent_then_continues_or_stops_cleanly(tmp_path, monkeypatch):
+    import time
+    import pytest
+    from migration_swarm.core import llm as llm_mod, plan_llm
+    from migration_swarm.core.budget import Usage
+    from migration_swarm.core.llm import LLM
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(llm_mod.asyncio, "sleep", no_sleep)
+
+    def make(max_wait):
+        cfg = config.load(budget_usd=2.0, llm_backend="plan", plan={"max_wait_s": max_wait, "poll_s": 1})
+        ctx = RunContext("fx", "js-to-ts", tmp_path, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                         cfg, CostMeter(2.0, cfg["prices"]))
+        ctx.git = lambda *a, **k: "HEAD"
+        ctx.llm = LLM(cfg, ctx.meter, "r", "js-to-ts", plan_caller=lambda *a, **k: None)
+        return ctx
+
+    calls = []
+
+    async def limited_then_ok(model, effort, system, task, tools, *, max_turns, max_usd, on_step=None):
+        calls.append(1)
+        if len(calls) == 1:
+            raise plan_llm.PlanRateLimited(time.time(), "five_hour")
+        on_step(1, "write_file")
+        return 1, Usage(input_tokens=100, output_tokens=10), "success"
+
+    monkeypatch.setattr(plan_llm, "plan_agent", limited_then_ok)
+    pack = types.SimpleNamespace(
+        fixer=lambda *a: ("sys", "task", [], lambda: ({"a.js": {"files": {"a.ts": "x"}}}, {})),
+        judge=lambda c, s, uf, cands, acc, layer: {u: {"accepted": True, "reasons": [], "escapes": {}} for u in cands})
+    ctx = make(max_wait=6 * 3600)
+    out = asyncio.run(fixer.run(ctx, pack, {}, {"a.js": ["a.js"]}, ["a.js"], {}, []))
+    assert len(calls) == 2 and out["a.js"]["accepted"] and ctx.llm.paused_s > 0   # paused, then continued
+
+    calls.clear()
+    with pytest.raises(plan_llm.PlanLimitReached):   # past plan.max_wait_s: a clean stop the core turns into "plan_limit"
+        asyncio.run(fixer.run(make(max_wait=0), pack, {}, {"a.js": ["a.js"]}, ["a.js"], {}, []))

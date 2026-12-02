@@ -5,7 +5,12 @@ import pytest
 
 
 def _docker_ok() -> bool:
-    return shutil.which("docker") is not None and subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+    if shutil.which("docker") is None:
+        return False
+    try:  # a hung Docker daemon must skip the Docker tests, not hang the whole session
+        return subprocess.run(["docker", "info"], capture_output=True, timeout=20).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
 
 
 def pytest_collection_modifyitems(config, items):

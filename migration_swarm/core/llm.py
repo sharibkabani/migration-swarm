@@ -118,29 +118,35 @@ class LLM:
         tail = next((ln.strip() for ln in reversed(text.splitlines()) if ln.strip()), "")
         self.emit("agent_progress", agent=key, chars=len(text), tail=tail[:160])
 
+    def note_plan_limit(self, e: "plan_llm.PlanRateLimited") -> None:
+        """A plan usage limit was hit: pause every plan call until it resets (shared by all callers).
+        Raises PlanLimitReached once the total wait would exceed plan.max_wait_s (a clean, resumable stop)."""
+        plan_cfg = self.cfg.get("plan") or {}
+        now = time.time()
+        until = max(e.resets_at + 30 if e.resets_at else now + float(plan_cfg.get("poll_s", 900)), now + 60)
+        if until > self._pause_until:
+            self.paused_s += until - max(self._pause_until, now)
+            self._pause_until = until
+        if self.paused_s > float(plan_cfg.get("max_wait_s", 6 * 3600)):
+            raise plan_llm.PlanLimitReached(f"{e}; waited {self.paused_s / 3600:.1f}h in total, over plan.max_wait_s")
+        self.log(f"plan limit: {e}; pausing calls until {time.strftime('%H:%M', time.localtime(self._pause_until))}")
+        self.emit("plan_wait", until=self._pause_until, reason=str(e))
+
+    async def wait_for_plan(self) -> None:
+        if (delay := self._pause_until - time.time()) > 0:
+            await asyncio.sleep(delay)
+
     async def _complete_plan(self, model: str, effort: str, max_out: int, est_prompt: int, system: str, user: str,
                              key: str) -> LLMResult:
-        plan_cfg = self.cfg.get("plan") or {}
-        max_wait = float(plan_cfg.get("max_wait_s", 6 * 3600))
-        poll = float(plan_cfg.get("poll_s", 900))
         while True:
-            if (delay := self._pause_until - time.time()) > 0:
-                await asyncio.sleep(delay)
+            await self.wait_for_plan()
             reservation = self.meter.reserve(model, est_prompt, max_out, key=key)
             try:
                 reply = await self.plan_caller(model, effort, max_out, system, user,
                                                on_text=lambda t: self._progress(key, t))
             except plan_llm.PlanRateLimited as e:
                 self.meter.release(reservation)
-                now = time.time()
-                until = max(e.resets_at + 30 if e.resets_at else now + poll, now + 60)
-                if until > self._pause_until:
-                    self.paused_s += until - max(self._pause_until, now)
-                    self._pause_until = until
-                if self.paused_s > max_wait:
-                    raise plan_llm.PlanLimitReached(f"{e}; waited {self.paused_s / 3600:.1f}h in total, over plan.max_wait_s")
-                self.log(f"plan limit: {e}; pausing calls until {time.strftime('%H:%M', time.localtime(self._pause_until))}")
-                self.emit("plan_wait", until=self._pause_until, reason=str(e))
+                self.note_plan_limit(e)
                 continue
             except BaseException:
                 self.meter.release(reservation)

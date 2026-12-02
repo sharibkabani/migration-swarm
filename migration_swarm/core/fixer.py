@@ -58,31 +58,41 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
     start, steps, why = ctx.meter.spent_usd, 0, "done"
     step_log = ctx.run_dir / "agent_steps.jsonl"
 
+    made = {"n": 0}
+
     def record(n: int, calls: str) -> None:  # durable per-step log: where the agent's time and money went
+        made["n"] += 1
         with step_log.open("a") as f:
             f.write(json.dumps({"t": round(time.time(), 3), "role": model_role, "step": n, "calls": calls,
                                 "spent_usd": round(ctx.meter.spent_usd - start, 5)}) + "\n")
         ctx.emit("agent_progress", agent="__fixer__", chars=n, tail=f"step {n}: {calls}")
 
     if on_plan:
-        try:
-            steps, usage, status = await plan_llm.plan_agent(
-                model, fx.get("effort", "low"), system, task, tools, max_turns=int(fx.get("max_steps", 60)),
-                max_usd=cap, on_step=record)
-            ctx.meter.settle(0.0, model, usage, key="__fixer__")
-            runs.write_status(ctx)
-            why = "done" if status == "success" else status
-        except plan_llm.PlanRateLimited as e:
-            why = f"plan limit: {e}"[:200]
-        except Exception as e:  # drafts made so far are still judged below
-            why = f"error: {type(e).__name__}: {e}"[:200]
-            (ctx.run_dir / "fixer_error.txt").write_text(traceback.format_exc())
+        while True:  # a plan usage limit pauses the agent like any plan call; the drafts so far are kept
+            await ctx.llm.wait_for_plan()
+            try:
+                n, usage, status = await plan_llm.plan_agent(
+                    model, fx.get("effort", "low"), system, task, tools, max_turns=int(fx.get("max_steps", 60)),
+                    max_usd=max(cap - (ctx.meter.spent_usd - start), 0.05), on_step=lambda i, c: record(steps + i, c))
+                steps += n
+                ctx.meter.settle(0.0, model, usage, key="__fixer__")
+                runs.write_status(ctx)
+                why = "done" if status == "success" else status
+                break
+            except plan_llm.PlanRateLimited as e:
+                ctx.llm.note_plan_limit(e)  # raises PlanLimitReached past plan.max_wait_s: a resumable stop
+            except Exception as e:  # drafts made so far are still judged below
+                why = f"error: {type(e).__name__}: {e}"[:200]
+                (ctx.run_dir / "fixer_error.txt").write_text(traceback.format_exc())
+                break
     else:
         why = await _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start, record)
-        steps = sum(1 for _ in step_log.open()) if step_log.exists() else 0
+        steps = made["n"]
     spent = ctx.meter.spent_usd - start
     ctx.log(f"fixer: {model_role} agent stopped ({why}) after {steps} model calls, ${spent:.2f}")
     ctx.emit("agent_done", agent="__fixer__", unit="residue", cost_usd=round(spent, 4), error=None if why == "done" else why)
+    if not made["n"]:  # the agent never ran (e.g. no budget left): its inputs were judged already
+        return {}
     return _judge(ctx, pack, setup, unit_files, residue, accepted, collect, keep)
 
 
