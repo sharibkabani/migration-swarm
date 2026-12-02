@@ -165,6 +165,16 @@ apply_contract = apply_steward  # the contract is checked like any steward edit
 from migration_swarm.migrations.js_to_ts.fixer import fixer  # noqa: E402,F401  (core residue fixer hook)
 
 
+def report_final(fin: dict) -> list[str]:
+    """The report's "Final checks" section for js-to-ts (core hook)."""
+    t = fin["tests"]
+    return [f"- strict `tsc`: **{fin['tsc_errors']} errors**  ·  allowJs: {fin['allow_js']}  ·  files left as JS: "
+            f"{len(fin['remaining_js'])}",
+            f"- tests on the migrated code: passed {t['passed']}, failed {t['failed']}, skipped {t['skipped']}  ·  "
+            f"matches baseline: **{fin['tests_match_baseline']}**",
+            f"- protected test files changed: {fin['protected_changed'] or 'none'}"]
+
+
 def finalize(ctx: RunContext, setup_info: dict) -> dict:
     return finalize_mod.finalize(ctx, setup_info, _analysis(ctx))
 

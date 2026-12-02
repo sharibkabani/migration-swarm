@@ -82,7 +82,7 @@ def build(ctx: RunContext, pack, state: dict) -> dict:
     }
 
 
-def render_md(r: dict) -> str:
+def render_md(r: dict, final_lines=None) -> str:
     res, fin, cost = r["result"], r.get("final") or {}, r["cost"]
     lines = [
         f"# migration-swarm report: {r['run_id']}",
@@ -110,13 +110,10 @@ def render_md(r: dict) -> str:
     if timings:
         lines += ["## Longest cumulative model-call times", "",
                   *[f"- `{uid}` · {secs:.1f}s" for uid, secs in sorted(timings.items(), key=lambda kv: -kv[1])[:5]], ""]
-    if fin and "tsc_errors" in fin:
-        t = fin["tests"]
-        lines += ["## Final checks", "",
-                  f"- strict `tsc`: **{fin['tsc_errors']} errors**  ·  allowJs: {fin['allow_js']}  ·  files left as JS: {len(fin['remaining_js'])}",
-                  f"- tests on the migrated code: passed {t['passed']}, failed {t['failed']}, skipped {t['skipped']}  ·  "
-                  f"matches baseline: **{fin['tests_match_baseline']}**",
-                  f"- protected test files changed: {fin['protected_changed'] or 'none'}", ""]
+    if fin and not fin.get("skipped"):
+        # the pack renders its own final checks (optional hook report_final); otherwise list what finalize returned
+        body = final_lines(fin) if final_lines else [f"- {k}: {v}" for k, v in fin.items() if not isinstance(v, (dict, list))]
+        lines += ["## Final checks", "", *body, ""]
     deg = res.get("escapes_degraded", {})
     lines += ["## Escapes", "", "Per kLOC is over the whole repo. Degraded files had some budgets lifted and are counted separately.", "",
               "| escape | accepted files | per kLOC | degraded files |", "|---|---:|---:|---:|",
@@ -135,5 +132,5 @@ def render_md(r: dict) -> str:
 def write(ctx: RunContext, pack, state: dict) -> dict:
     r = build(ctx, pack, state)
     (ctx.run_dir / "report.json").write_text(json.dumps(r, indent=1))
-    (ctx.run_dir / "report.md").write_text(render_md(r))
+    (ctx.run_dir / "report.md").write_text(render_md(r, getattr(pack, "report_final", None)))
     return r

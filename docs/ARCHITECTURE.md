@@ -435,6 +435,7 @@ The core is migration-agnostic. A pack is a module in `migration_swarm/migration
 | `contract_prompt`, `apply_contract` | – | strong model designs the shared contract up front |
 | `triage_context(ctx, setup, unit_files)` | – | compact text view of every unit for triage |
 | `fixer(ctx, setup, unit_files, residue, units)` | – | tail-agent `(system, task, tools, collect)`: narrow tools (read, edit in memory, check) |
+| `report_final(final)` | – | lines for the report's "Final checks" section (default: the `finalize` result's scalar fields) |
 | `eval_prepare`, `eval_score`, `eval_flatten`, `EVAL_TABLE`, `BASELINES` | – | benchmark harness |
 
 Everything else is in the core and applies to every pack: scheduling (optimistic, reopen and repair), per-unit

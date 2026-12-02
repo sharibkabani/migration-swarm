@@ -159,7 +159,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
 
     def setup_node(state: RunState) -> dict:
         status(phase="setup")
-        ctx.emit("phase", phase="setup", detail="tsconfig, types, baseline tests")
+        ctx.emit("phase", phase="setup", detail="toolchain and baseline tests")
         try:
             info = pack.setup(ctx)
         except Exception as e:  # setup failure: stop before spending anything
