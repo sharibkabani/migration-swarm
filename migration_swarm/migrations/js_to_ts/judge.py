@@ -59,8 +59,25 @@ def drift(original_tokens: str, candidate_tokens: str) -> tuple[int, int, list[s
     return removed, added, rex, aex
 
 
+EXPORT_TOKENS = {"exports", "export"}
+
+
+def added_exports(original_tokens: str, candidate_tokens: str) -> list[str]:
+    """Inserted runtime code that touches the module's exports (`module.exports =`, `exports.x =`, `export`).
+    Never allowed, whatever the added-token budget: it changes what the module exports (seen on cheerio: a
+    `declare function` + `export =` emitted `module.exports = parse;` for an undefined `parse`)."""
+    a = [t for t in original_tokens.splitlines() if t]
+    b = [t for t in candidate_tokens.splitlines() if t]
+    out = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op in ("insert", "replace") and EXPORT_TOKENS & set(b[j1:j2]):
+            out.append(" ".join(b[max(j1 - 3, 0):j2 + 3])[:200])
+    return out
+
+
 def decide(*, unit_files: list[str], diagnostics: list[dict], escapes: dict[str, dict], drifts: dict[str, tuple],
-           budgets: dict[str, float], lifted: set[str], sources: dict[str, str]) -> Verdict:
+           budgets: dict[str, float], lifted: set[str], sources: dict[str, str],
+           export_changes: dict[str, list[str]] | None = None) -> Verdict:
     """Pure accept/reject for one unit before tests. unit_files are .ts paths."""
     reasons: list[str] = []
     totals: collections.Counter = collections.Counter()
@@ -89,6 +106,10 @@ def decide(*, unit_files: list[str], diagnostics: list[dict], escapes: dict[str,
                                + (" -- yours has instead: " + " || ".join(aex) if aex else ""))
             elif added > budgets.get("runtime_added_tokens", 0):
                 reasons.append(f"{f}: {added} runtime tokens added that the original did not have: " + " || ".join(aex))
+    for f, ex in (export_changes or {}).items():
+        if ex:
+            reasons.append(f"{f}: the emitted JavaScript adds export statements the original does not have, which "
+                           f"changes what the module exports (e.g. from `export =` or `declare`): " + " || ".join(ex[:3]))
     for kind, n in sorted(totals.items()):
         if kind.startswith("runtime_") or kind in lifted:
             continue
@@ -146,17 +167,31 @@ def static_verdicts(ctx: RunContext, setup_info: dict, units: dict[str, list[str
 
     for uid, cand in candidates.items():
         files_ts = [ts_name(f) for f in unit_files[uid]]
-        drifts = {}
+        drifts, exports = {}, {}
         for js in unit_files[uid]:
             o, c = ctx.run_dir / "orig_norm" / js, ctx.run_dir / "cand_norm" / js
             if o.exists() and c.exists():
                 drifts[ts_name(js)] = drift(o.read_text(), c.read_text())
+                exports[ts_name(js)] = added_exports(o.read_text(), c.read_text())
         verdicts[uid] = decide(unit_files=files_ts, diagnostics=diags, escapes=res["escapes"], drifts=drifts,
                                budgets={**cfg_budgets, **lifted_degraded} if cand.get("degraded") and isinstance(lifted_degraded, dict)
                                else cfg_budgets,
                                lifted=set(lifted_degraded) if cand.get("degraded") and not isinstance(lifted_degraded, dict) else set(),
-                               sources=cand["files"])
+                               sources=cand["files"], export_changes=exports)
     return verdicts, collateral
+
+
+def tests_with(ctx: RunContext, setup_info: dict, unit_files: dict[str, list[str]], migrated_units: list[str]) -> str:
+    """Run the repo's tests on the emitted JS of `migrated_units` (the latest emit) plus original JS elsewhere.
+    Returns a short verdict for an agent: "tests pass" or what regressed."""
+    baseline = TestResult(**{k: v for k, v in setup_info["baseline"].items()})
+    emit_dir = ctx.run_dir / "emit"
+    files = {js: emit_dir / js for uid in migrated_units for js in unit_files[uid] if (emit_dir / js).exists()}
+    r = setup_mod.run_tests(ctx, setup_mod.build_overlay(ctx, files))
+    if r.no_worse_than(baseline):
+        return f"tests pass ({r.passed} passed, baseline {baseline.passed})"
+    return (f"TESTS REGRESSED: passed {r.passed} (baseline {baseline.passed}), failed {r.failed}; failing: "
+            + "; ".join(r.failing[:8]) + ("\noutput tail: " + r.tail[-1500:] if r.tail else ""))
 
 
 def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list[str]],

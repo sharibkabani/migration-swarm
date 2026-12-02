@@ -33,3 +33,11 @@ def test_drift_counts_tokens():
     assert drift("a\n=\n1\n", "a\n=\n1\n")[:2] == (0, 0)
     removed, added, rex, aex = drift("return\na\n+\n1\n", "return\n0\n")
     assert (removed, added) == (3, 1) and "[a + 1]" in rex[0] and "[0]" in aex[0]
+
+
+def test_added_export_statements_are_found_whatever_the_token_budget():
+    from migration_swarm.migrations.js_to_ts.judge import added_exports
+    orig = "function\nparse\n(\n)\n{\n}\n"
+    assert added_exports(orig, orig) == []
+    assert added_exports(orig, orig + "module\n.\nexports\n=\nparse\n")      # seen on cheerio
+    assert added_exports(orig, orig + "if\n(\nx\n)\nthrow\ne\n") == []        # a small guard is fine

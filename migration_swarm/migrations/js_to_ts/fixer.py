@@ -7,7 +7,7 @@ from __future__ import annotations
 from migration_swarm.core.context import RunContext
 from migration_swarm.migrations.js_to_ts import prompts
 # not `from ..js_to_ts import judge`: the package's `judge` attribute is its judge() hook, not this module
-from migration_swarm.migrations.js_to_ts.judge import revert_unit, static_verdicts, write_unit
+from migration_swarm.migrations.js_to_ts.judge import revert_unit, static_verdicts, tests_with, write_unit
 from migration_swarm.migrations.js_to_ts.prompts import ts_name
 
 SYSTEM = """You finish a migration from JavaScript to strict TypeScript. Cheap parallel workers converted most files; you get the files they could not finish, and you may also edit any already-converted .ts file when the fix belongs there (e.g. a type that other files need to see differently). Make the whole project pass.
@@ -22,8 +22,8 @@ Rules (a deterministic judge checks every changed file, then runs the test suite
 Tools:
 - read_file(path, start, end): numbered lines of a file (your draft for files you changed). `orig:<path.js>` reads the original JavaScript. Read only the ranges you need.
 - edit_file(path, search, replace): replace one unique snippet. write_file(path, content) replaces a whole file; use it only for small files. Both return the result of check() after the change, so you rarely need to call check() yourself.
-- check(): the judge's static checks on everything you changed, plus errors your changes cause elsewhere.
-Fix what is reported and stop when it passes. Be economical: every tool result stays in your context, and several independent edits can go in one turn."""
+- check(): the judge's static checks on everything you changed, plus errors your changes cause elsewhere; when those pass, it also runs the test suite.
+Fix what is reported and stop when it reports "all static checks pass; tests pass". Be economical: every tool result stays in your context, and several independent edits can go in one turn."""
 
 READ_MAX_LINES = 300
 
@@ -150,7 +150,11 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
                 (ctx.workdir / t).write_text(text)
         reasons = [r for v in verdicts.values() for r in v.reasons]
         reasons += [f"{d['file']}:{d['line']} TS{d['code']}: {d['message']}" for d in collateral[:15]]
-        return "all static checks pass" if not reasons else "\n".join(r[:500] for r in reasons[:30])
+        if reasons:
+            return "\n".join(r[:500] for r in reasons[:30])
+        # static checks pass: run the tests too, as the judge will (runtime problems are invisible to tsc)
+        migrated_units = sorted({unit_of[source_of[t]] for t in migrated} | set(cands))
+        return "all static checks pass; " + tests_with(ctx, setup, unit_files, migrated_units)
 
     def collect() -> tuple[dict[str, dict], dict[str, str]]:
         """(candidates by unit, other changed files such as the shared types file)."""
