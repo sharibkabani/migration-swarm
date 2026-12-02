@@ -45,6 +45,7 @@ fixer:                 # tail agents: finish the units the one-shot workers coul
                                         # (on yup the Haiku agent fixed none of the 3 leftovers and added ~4 min)
   max_usd: {worker: 0.4, escalation: 1.5}
   max_steps: 60
+  polish_degraded: true                 # with budget left, tighten degraded units to the strict budgets
   effort: low                           # agent steps are mostly mechanical; thinking was ~60% of agent cost
 triage:                # one strong-model call: mark hard units (they start on the strong model) + guidance
   enabled: true
@@ -106,8 +107,10 @@ escape_budgets:
   as_cast: 5
   runtime_removed_tokens: 0   # tokens of the original's compiled JS that are missing/altered
   runtime_added_tokens: 40    # e.g. a small narrowing guard
-# Budgets lifted (set to unlimited) for the final "degraded" attempt. @ts-ignore/@ts-nocheck never are.
-degraded_lifts: [explicit_any, as_cast, non_null_assertion, as_unknown_as]
+# Per-file ceilings for the final "degraded" attempt (a list instead means unlimited). @ts-ignore/@ts-nocheck
+# never are. Bounded because a cheap degraded attempt with no ceiling bought acceptance with up to 69 casts in
+# one file (cheerio, 2026-12-01); files over these go to the tail agent instead.
+degraded_lifts: {explicit_any: 2, as_cast: 15, non_null_assertion: 10, as_unknown_as: 1}
 
 js_to_ts:
   infer_from_usage: true  # Set false to benchmark retries without compiler-assisted drafts.

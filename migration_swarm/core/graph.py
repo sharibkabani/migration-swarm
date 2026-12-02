@@ -596,6 +596,24 @@ def build(ctx: RunContext, pack) -> StateGraph:
                 ctx.emit("verdict", unit=uid, files=state["unit_files"][uid], attempt=u["attempts"] + 1,
                          status=units[uid]["status"], reasons=v["reasons"][:3])
             (ctx.run_dir / "units.json").write_text(json.dumps(units))
+        # Polish: with budget left, the strong agent tightens degraded units (which used the lifted escape budgets)
+        # to the strict ones. All or nothing: if any polished unit fails, its changes are rolled back.
+        degraded = [uid for uid, u in units.items() if u["status"] == "degraded"]
+        if degraded and fx.get("polish_degraded", True):
+            ctx.emit("phase", phase="fixer", detail=f"agent tightens {len(degraded)} degraded units")
+            accepted = [uid for uid, u in units.items() if u["status"] in ("accepted", "degraded")]
+            try:
+                verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], degraded, units, accepted,
+                                           guidance=guidance(degraded), keep=frozenset(degraded))
+            except Exception as e:
+                ctx.log(f"fixer: polish crashed, keeping the degraded units: {type(e).__name__}: {e}")
+                verdicts = {}
+            for uid, v in verdicts.items():
+                if v["accepted"] and units[uid]["status"] == "degraded":
+                    units[uid] = {**units[uid], "status": "accepted", "escapes": v["escapes"], "model": "agent:polish"}
+                    ctx.emit("verdict", unit=uid, files=state["unit_files"][uid], attempt=units[uid]["attempts"],
+                             status="accepted", reasons=[])
+            (ctx.run_dir / "units.json").write_text(json.dumps(units))
         return {"units": units}
 
     def finalize_node(state: RunState) -> dict:

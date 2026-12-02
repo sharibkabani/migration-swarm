@@ -29,7 +29,7 @@ from migration_swarm.core.budget import Usage
 
 
 async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], units: dict, accepted: list[str],
-              *, chat=None, model_role: str = "escalation", guidance: str = "") -> dict[str, dict]:
+              *, chat=None, model_role: str = "escalation", guidance: str = "", keep: frozenset = frozenset()) -> dict[str, dict]:
     """Returns {uid: verdict json (+ "files": the candidate)} for every unit the agent changed."""
     cfg = ctx.cfg
     fx = cfg.get("fixer") or {}
@@ -80,7 +80,7 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
     spent = ctx.meter.spent_usd - start
     ctx.log(f"fixer: {model_role} agent stopped ({why}) after {steps} model calls, ${spent:.2f}")
     ctx.emit("agent_done", agent="__fixer__", unit="residue", cost_usd=round(spent, 4), error=None if why == "done" else why)
-    return _judge(ctx, pack, setup, unit_files, residue, accepted, collect)
+    return _judge(ctx, pack, setup, unit_files, residue, accepted, collect, keep)
 
 
 async def _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start, record) -> str:
@@ -112,7 +112,8 @@ async def _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start,
     return why
 
 
-def _judge(ctx, pack, setup, unit_files, residue, accepted, collect) -> dict:
+def _judge(ctx, pack, setup, unit_files, residue, accepted, collect, keep=frozenset()) -> dict:
+    """keep: residue units that are already accepted (a polish pass); if one fails, everything is rolled back."""
     candidates, extra = collect()
     if not candidates:
         return {}
@@ -124,14 +125,14 @@ def _judge(ctx, pack, setup, unit_files, residue, accepted, collect) -> dict:
     others = [u for u in accepted if u not in candidates]
     ctx.emit("judge_start", layer=99, units=list(candidates))
     verdicts = _with_files(pack.judge(ctx, setup, unit_files, candidates, others, 99), candidates)
-    regressed = [u for u, v in verdicts.items() if u not in residue and not v["accepted"]]
+    regressed = [u for u, v in verdicts.items() if (u not in residue or u in keep) and not v["accepted"]]
     if not regressed:
         if extra:
             ctx.commit("migration-swarm: tail agent updates shared files", paths=tuple(extra))
         return verdicts
     ctx.log(f"fixer: its changes broke accepted units {regressed[:5]}; rolling back and judging the residue alone")
     ctx.git("reset", "-q", "--hard", pre)
-    only = {u: c for u, c in candidates.items() if u in residue}
+    only = {u: c for u, c in candidates.items() if u in residue and u not in keep}
     return _with_files(pack.judge(ctx, setup, unit_files, only, accepted, 99), only) if only else {}
 
 

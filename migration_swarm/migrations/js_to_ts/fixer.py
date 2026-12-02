@@ -41,6 +41,14 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
     drafts: dict[str, str] = {}    # the agent's changes
     lines = []
     for uid in residue:
+        if units[uid]["status"] == "degraded":  # polish: tighten an accepted file that used the lifted budgets
+            for js in unit_files[uid]:
+                t = ts_name(js)
+                drafts[t] = base[t] = (ctx.workdir / t).read_text()
+            esc = {k: v for k, v in (units[uid].get("escapes") or {}).items() if v}
+            lines.append(f"`{uid}` is converted but over the strict budgets (accepted in degraded mode): {esc}. "
+                         "Remove the `any` and reduce casts/`!` to within the budgets with precise types.")
+            continue
         hist = units[uid]["history"]
         last = next((h["output_files"] for h in reversed(hist) if h.get("output_files")), None) or {}
         seed = {k: v for f in unit_files[uid] for k, v in (setup.get("initial_drafts", {}).get(f) or {}).get("files", {}).items()}

@@ -124,7 +124,7 @@ def write_unit(ctx: RunContext, files: dict[str, str]) -> None:
 
 
 def static_verdicts(ctx: RunContext, setup_info: dict, units: dict[str, list[str]], candidates: dict[str, dict],
-                    lifted_degraded: set[str]) -> tuple[dict[str, Verdict], list[dict]]:
+                    lifted_degraded: set[str] | dict[str, float]) -> tuple[dict[str, Verdict], list[dict]]:
     """Strict tsc, escape scan and emitted-JS drift for candidates already written to the tree (no tests).
     Also returns collateral diagnostics: errors in other migrated files."""
     cfg_budgets = ctx.cfg["escape_budgets"]
@@ -152,7 +152,9 @@ def static_verdicts(ctx: RunContext, setup_info: dict, units: dict[str, list[str
             if o.exists() and c.exists():
                 drifts[ts_name(js)] = drift(o.read_text(), c.read_text())
         verdicts[uid] = decide(unit_files=files_ts, diagnostics=diags, escapes=res["escapes"], drifts=drifts,
-                               budgets=cfg_budgets, lifted=lifted_degraded if cand.get("degraded") else set(),
+                               budgets={**cfg_budgets, **lifted_degraded} if cand.get("degraded") and isinstance(lifted_degraded, dict)
+                               else cfg_budgets,
+                               lifted=set(lifted_degraded) if cand.get("degraded") and not isinstance(lifted_degraded, dict) else set(),
                                sources=cand["files"])
     return verdicts, collateral
 
@@ -161,7 +163,8 @@ def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list
                 candidates: dict[str, dict], accepted_units: list[str], layer: int) -> dict[str, Verdict]:
     """candidates: uid -> {"files": {ts_path: content}, "degraded": bool}. unit_files: uid -> original .js paths."""
     commit = setup_info["setup_commit"]
-    lifted_degraded = set(ctx.cfg["degraded_lifts"])
+    lifts = ctx.cfg["degraded_lifts"]  # {kind: per-file ceiling} for the degraded attempt, or a list = unlimited
+    lifted_degraded = dict(lifts) if isinstance(lifts, dict) else set(lifts)
     baseline = TestResult(**{k: v for k, v in setup_info["baseline"].items()})
     verdicts: dict[str, Verdict] = {}
 

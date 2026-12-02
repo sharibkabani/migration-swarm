@@ -205,3 +205,20 @@ def test_on_the_plan_backend_the_agent_runs_through_the_agent_sdk(tmp_path, monk
     assert out["a.js"]["accepted"] and out["a.js"]["files"] == {"a.ts": "x"}
     assert ctx.meter.calls == 1 and ctx.meter.spent_usd > 0
     assert json.loads((tmp_path / "agent_steps.jsonl").read_text().splitlines()[0])["calls"] == "write_file"
+
+
+def test_a_failed_polish_rolls_back_and_never_reverts_the_degraded_unit(tmp_path):
+    cfg = config.load(budget_usd=2.0)
+    ctx = RunContext("fx", "js-to-ts", tmp_path, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(2.0, cfg["prices"]))
+    git = []
+    ctx.git = lambda *a, **k: git.append(a) or "abc"
+    ctx.llm = types.SimpleNamespace(model_for=lambda role: "anthropic:claude-sonnet-5-5", backend="api")
+    rounds = []
+    pack = types.SimpleNamespace(
+        fixer=lambda *a: ("sys", "task", [], lambda: ({"d.js": {"files": {}}}, {})),
+        judge=lambda c, s, uf, cands, acc, layer: rounds.append(sorted(cands)) or
+        {u: {"accepted": False, "reasons": ["still 3 casts over"], "escapes": {}} for u in cands})
+    out = asyncio.run(fixer.run(ctx, pack, {}, {"d.js": ["d.js"]}, ["d.js"], {}, ["d.js"],
+                                chat=Scripted(script=[AIMessage(content="done")]), keep=frozenset({"d.js"})))
+    assert ("reset", "-q", "--hard", "abc") in git and rounds == [["d.js"]] and out == {}
