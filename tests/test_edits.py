@@ -142,3 +142,14 @@ def test_edit_matches_despite_indentation_drift_and_partial_edits_are_kept():
     files, _, problems = parse_worker_output(text, ["lib/a.js"], prev)
     assert files["lib/a.ts"] == "function f(x) {\n    if (x) {\n        return x.y as number;\n    }\n}\n"
     assert len(problems) == 1 and "edit 2" in problems[0] and "not applied" in problems[0]
+
+
+def test_an_edit_block_with_two_separators_is_rejected_not_pasted_into_the_file():
+    # seen from Haiku on cheerio: the second ======= became part of the replacement and broke the file
+    reply = ("<<<<<<< SEARCH lib/a.ts\n  return x.y;\n=======\n  return x.y as number;\n=======\n  return 2;\n"
+             ">>>>>>> REPLACE\n")
+    files, _, problems = parse_worker_output(reply, ["lib/a.js"], PREV)
+    assert files == {} and any("malformed" in p for p in problems)
+    full = "```ts\n// file: lib/a.ts\nconst a = 1;\n=======\nconst b = 2;\n```"
+    files, _, problems = parse_worker_output(full, ["lib/a.js"], PREV)
+    assert files == {} and any("markers" in p for p in problems)

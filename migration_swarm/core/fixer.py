@@ -29,13 +29,16 @@ from migration_swarm.core.budget import Usage
 
 
 async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], units: dict, accepted: list[str],
-              *, chat=None, model_role: str = "escalation", guidance: str = "", keep: frozenset = frozenset()) -> dict[str, dict]:
+              *, chat=None, model_role: str = "escalation", guidance: str = "", keep: frozenset = frozenset(),
+              max_usd: float | None = None) -> dict[str, dict]:
     """Returns {uid: verdict json (+ "files": the candidate)} for every unit the agent changed."""
     cfg = ctx.cfg
     fx = cfg.get("fixer") or {}
     left = ctx.meter.budget_usd - ctx.meter.spent_usd - ctx.meter.reserved_usd
     caps = fx.get("max_usd", 1.5)
-    cap = min(float(caps.get(model_role, 1.5) if isinstance(caps, dict) else caps), left - 0.25)  # one step can overshoot
+    if max_usd is None:
+        max_usd = float(caps.get(model_role, 1.5) if isinstance(caps, dict) else caps)
+    cap = min(max_usd, left - 0.25)  # one step can overshoot
     if cap < 0.1:
         ctx.log(f"fixer: skipped, ${left:.2f} of budget left")
         return {}

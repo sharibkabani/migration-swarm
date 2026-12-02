@@ -54,7 +54,8 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
         seed = {k: v for f in unit_files[uid] for k, v in (setup.get("initial_drafts", {}).get(f) or {}).get("files", {}).items()}
         for js in unit_files[uid]:
             t = ts_name(js)  # start from the workers' last draft, else the compiler-inferred one, else the source
-            drafts[t] = base[t] = last.get(t) or seed.get(t) or ctx.git("show", f"{commit}:{js}") + "\n"
+            prev = last.get(t) if last.get(t) and not prompts.MARKER.search(last[t]) else None  # never a broken draft
+            drafts[t] = base[t] = prev or seed.get(t) or ctx.git("show", f"{commit}:{js}") + "\n"
         reasons = (hist[-1]["reasons"] if hist else [])[:10]
         lines.append(f"`{uid}` (not converted; your draft starts from the workers' last attempt) was rejected for:\n"
                      + "\n".join(f"- {r[:400]}" for r in reasons))
@@ -85,6 +86,8 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
         return out + (f"\n... ({len(rows)} lines total)" if end < len(rows) else "")
 
     def _set(path: str, text: str) -> None:
+        if prompts.MARKER.search(text):
+            raise ValueError("the result would contain `<<<<<<<`/`=======`/`>>>>>>>` marker lines; write plain code")
         if path not in base:
             base[path] = current(path) or ""
         drafts[path] = text if text.endswith("\n") else text + "\n"
@@ -93,7 +96,10 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
         """Replace the whole content of an editable .ts file."""
         if path not in editable:
             return f"refused: `{path}` is not an editable file (the files to finish and converted .ts files)"
-        _set(path, content)
+        try:
+            _set(path, content)
+        except ValueError as e:
+            return f"refused: {e}"
         return "written. check(): " + check()
 
     def edit_file(path: str, search: str, replace: str) -> str:
@@ -103,7 +109,10 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
         text = current(path) or ""
         hits = text.count(search) if search else 0
         if hits == 1:  # exact snippet (may be part of a line)
-            _set(path, text.replace(search, replace, 1))
+            try:
+                _set(path, text.replace(search, replace, 1))
+            except ValueError as e:
+                return f"refused: {e}"
             return "edited. check(): " + check()
         if hits > 1:
             return f"`search` matches {hits} places; include more surrounding text"

@@ -195,6 +195,9 @@ def _fuzzy_span(text: str, search: str) -> tuple[int, int] | None:
     return starts[i], starts[i + len(want)] - 1
 
 
+MARKER = re.compile(r"^(<<<<<<< |=======[ \t]*$|>>>>>>> )", re.M)
+
+
 def apply_edits(text: str, previous: dict[str, str], problems: list[str]) -> dict[str, str]:
     """Apply SEARCH/REPLACE blocks to the previous attempt (exact match, else a unique whitespace-insensitive
     line match). Edits that don't apply are reported; a file keeps the edits that did apply and is judged as is,
@@ -203,6 +206,11 @@ def apply_edits(text: str, previous: dict[str, str], problems: list[str]) -> dic
     failed: set[str] = set()
     applied: set[str] = set()
     for n, (path, search, replace) in enumerate(EDIT.findall(text), 1):
+        if MARKER.search(search) or MARKER.search(replace):  # e.g. two ======= lines: the rest would land in the file
+            problems.append(f"edit {n} for `{path}` is malformed (a SEARCH/REPLACE block must have exactly one "
+                            "`=======` line); it was not applied")
+            failed.add(path)
+            continue
         if path not in out:
             problems.append(f"edit {n}: `{path}` is not one of your files ({', '.join(out)})")
             continue
@@ -253,6 +261,11 @@ def parse_worker_output(text: str, expected: list[str], previous: dict[str, str]
         edited = apply_edits(text, previous, problems)
         files = {**{p: c for p, c in edited.items() if p not in files}, **files}
     for p in list(files):
+        if MARKER.search(files[p]):  # safety net: edit or merge markers must never reach a draft
+            problems.append(f"`{p}` contains SEARCH/REPLACE or merge markers (`<<<<<<<`, `=======`, `>>>>>>>`); "
+                            "it was not used")
+            del files[p]
+            continue
         if p not in expected_ts:
             problems.append(f"unexpected file `{p}` in reply (you may only write {', '.join(expected_ts)})")
             del files[p]

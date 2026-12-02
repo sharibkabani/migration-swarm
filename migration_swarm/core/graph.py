@@ -596,23 +596,30 @@ def build(ctx: RunContext, pack) -> StateGraph:
                 ctx.emit("verdict", unit=uid, files=state["unit_files"][uid], attempt=u["attempts"] + 1,
                          status=units[uid]["status"], reasons=v["reasons"][:3])
             (ctx.run_dir / "units.json").write_text(json.dumps(units))
-        # Polish: with budget left, the strong agent tightens degraded units (which used the lifted escape budgets)
-        # to the strict ones. All or nothing: if any polished unit fails, its changes are rolled back.
-        degraded = [uid for uid, u in units.items() if u["status"] == "degraded"]
-        if degraded and fx.get("polish_degraded", True):
-            ctx.emit("phase", phase="fixer", detail=f"agent tightens {len(degraded)} degraded units")
-            accepted = [uid for uid, u in units.items() if u["status"] in ("accepted", "degraded")]
+        # Polish: with budget left (fixer.polish_max_usd), the strong agent tightens degraded units (which used the
+        # lifted escape budgets) to the strict ones. A unit that fails polish is rolled back and stays degraded.
+        # One unit at a time, fewest escapes first, so each success is kept and the budget goes to likely wins.
+        degraded = sorted((uid for uid, u in units.items() if u["status"] == "degraded"),
+                          key=lambda x: sum(v for v in (units[x].get("escapes") or {}).values() if isinstance(v, (int, float))))
+        polish_left = float(fx.get("polish_max_usd", 0.5))
+        for uid in degraded if fx.get("polish_degraded", True) else []:
+            if polish_left < 0.1 or state.get("stop_reason"):
+                break
+            ctx.emit("phase", phase="fixer", detail=f"agent tightens degraded unit {uid}")
+            accepted = [x for x, u in units.items() if u["status"] in ("accepted", "degraded")]
+            before = ctx.meter.spent_usd
             try:
-                verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], degraded, units, accepted,
-                                           guidance=guidance(degraded), keep=frozenset(degraded))
+                verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], [uid], units, accepted,
+                                           guidance=guidance([uid]), keep=frozenset({uid}), max_usd=polish_left)
             except Exception as e:
-                ctx.log(f"fixer: polish crashed, keeping the degraded units: {type(e).__name__}: {e}")
+                ctx.log(f"fixer: polish of {uid} crashed, keeping it degraded: {type(e).__name__}: {e}")
                 verdicts = {}
-            for uid, v in verdicts.items():
-                if v["accepted"] and units[uid]["status"] == "degraded":
-                    units[uid] = {**units[uid], "status": "accepted", "escapes": v["escapes"], "model": "agent:polish"}
-                    ctx.emit("verdict", unit=uid, files=state["unit_files"][uid], attempt=units[uid]["attempts"],
-                             status="accepted", reasons=[])
+            polish_left -= ctx.meter.spent_usd - before
+            v = verdicts.get(uid)
+            if v and v["accepted"] and units[uid]["status"] == "degraded":
+                units[uid] = {**units[uid], "status": "accepted", "escapes": v["escapes"], "model": "agent:polish"}
+                ctx.emit("verdict", unit=uid, files=state["unit_files"][uid], attempt=units[uid]["attempts"],
+                         status="accepted", reasons=[])
             (ctx.run_dir / "units.json").write_text(json.dumps(units))
         return {"units": units}
 

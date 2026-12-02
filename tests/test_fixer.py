@@ -222,3 +222,52 @@ def test_a_failed_polish_rolls_back_and_never_reverts_the_degraded_unit(tmp_path
     out = asyncio.run(fixer.run(ctx, pack, {}, {"d.js": ["d.js"]}, ["d.js"], {}, ["d.js"],
                                 chat=Scripted(script=[AIMessage(content="done")]), keep=frozenset({"d.js"})))
     assert ("reset", "-q", "--hard", "abc") in git and rounds == [["d.js"]] and out == {}
+
+
+def test_polish_tightens_degraded_units_one_at_a_time_and_keeps_each_success(tmp_path, monkeypatch):
+    from migration_swarm.core import graph
+
+    class FakeLLM:
+        backend = "api"
+
+        def model_for(self, role):
+            return f"anthropic:{role}"
+
+        async def complete(self, role, system, user, *, key, model_role=None, **_):
+            return types.SimpleNamespace(text="", stop_reason="end_turn", cost_usd=0.0, model="fake",
+                                         usage=types.SimpleNamespace(prompt_tokens=1, output_tokens=1))
+
+    rd = tmp_path / "run"
+    rd.mkdir()
+    cfg = config.load(budget_usd=3.0)
+    ctx = RunContext("pol", "js-to-ts", rd, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(3.0, cfg["prices"]))
+    ctx.git = lambda *a, **k: "HEAD"
+    ctx.llm = FakeLLM()
+    monkeypatch.setattr(fixer.providers, "chat_model", lambda *a: Scripted(script=[AIMessage(content="done")]))
+    polished = []
+
+    def judge(c, s, uf, cands, acc, layer):
+        out = {}
+        for u, cand in cands.items():
+            if layer != 99:   # workers: only the degraded (last) attempt is accepted
+                out[u] = {"accepted": bool(cand.get("degraded")), "reasons": [] if cand.get("degraded") else ["casts"],
+                          "escapes": {"as_cast": 9 if u == "a.js" else 20}}
+            else:             # polish: a.js gets within budget, b.js does not
+                polished.append(u)
+                out[u] = {"accepted": u == "a.js", "reasons": [] if u == "a.js" else ["still over"], "escapes": {"as_cast": 3}}
+        return out
+
+    files = ["a.js", "b.js"]
+    pack = types.SimpleNamespace(
+        ESCAPE_KEYS=[], judge=judge, finalize=lambda _c, _s: {}, setup=lambda _c: {},
+        analyze=lambda _c: {"files": files, "edges": {f: [] for f in files}, "loc": {f: 1 for f in files},
+                            "total_loc": 2, "cycles": []},
+        worker_prompt=lambda *a: ("sys", "u"),
+        parse_worker_output=lambda text, exp, prev, outcomes=None: ({f.replace(".js", ".ts"): "x" for f in exp}, [], []),
+        fixer=lambda c, s, uf, residue, units: ("sys", "task", [], lambda: ({u: {"files": {}} for u in residue}, {})))
+    asyncio.run(graph.execute(ctx, pack))
+    assert polished == ["a.js", "b.js"]   # one at a time, fewest escapes first
+    units = json.loads((rd / "units.json").read_text())
+    assert units["a.js"]["status"] == "accepted" and units["a.js"]["model"] == "agent:polish"
+    assert units["b.js"]["status"] == "degraded"
