@@ -126,25 +126,42 @@ async def _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start,
 
 
 def _judge(ctx, pack, setup, unit_files, residue, accepted, collect, keep=frozenset()) -> dict:
-    """keep: residue units that are already accepted (a polish pass); if one fails, everything is rolled back."""
+    """Judge the agent's changes so that the result is never worse than before it, keeping as much as possible.
+    keep: residue units that are already accepted (a polish pass): failing them counts as a regression.
+    Rounds, like a merge queue splitting a failing batch: (1) everything the agent changed; (2) without its
+    changes to the accepted units that regressed; (3) the residue units alone. Each later round starts from a
+    clean reset, so a failed round leaves nothing behind."""
     candidates, extra = collect()
     if not candidates:
         return {}
-    # All of the agent's changes are judged together. If any previously accepted unit no longer passes, they are
-    # all rolled back and only the residue units' drafts are judged: the agent can never make the result worse.
     pre = ctx.git("rev-parse", "HEAD")
-    for path, text in extra.items():  # e.g. the shared types file
-        (ctx.workdir / path).write_text(text)
-    others = [u for u in accepted if u not in candidates]
-    ctx.emit("judge_start", layer=99, units=list(candidates))
-    verdicts = _with_files(pack.judge(ctx, setup, unit_files, candidates, others, 99), candidates)
-    regressed = [u for u, v in verdicts.items() if (u not in residue or u in keep) and not v["accepted"]]
-    if not regressed:
-        if extra:
+
+    def regressions(verdicts: dict) -> list[str]:
+        return [u for u, v in verdicts.items() if (u not in residue or u in keep) and not v["accepted"]]
+
+    def attempt(cands: dict, with_extra: bool) -> tuple[dict, list[str]]:
+        if with_extra:
+            for path, text in extra.items():  # e.g. the shared types file
+                (ctx.workdir / path).write_text(text)
+        ctx.emit("judge_start", layer=99, units=list(cands))
+        v = _with_files(pack.judge(ctx, setup, unit_files, cands, [u for u in accepted if u not in cands], 99), cands)
+        bad = regressions(v)
+        if not bad and with_extra and extra:
             ctx.commit("migration-swarm: tail agent updates shared files", paths=tuple(extra))
+        return v, bad
+
+    verdicts, bad = attempt(candidates, True)
+    if not bad:
         return verdicts
-    ctx.log(f"fixer: its changes broke accepted units {regressed[:5]}; rolling back and judging the residue alone")
     ctx.git("reset", "-q", "--hard", pre)
+    partial = {u: c for u, c in candidates.items() if u not in bad}
+    if any(u in residue and u not in keep for u in partial) and len(partial) < len(candidates):
+        ctx.log(f"fixer: its changes broke accepted units {bad[:5]}; judging the rest of its changes without them")
+        verdicts, bad2 = attempt(partial, True)
+        if not bad2:
+            return verdicts
+        ctx.git("reset", "-q", "--hard", pre)
+    ctx.log(f"fixer: rolling back its changes to accepted units {bad[:5]}; judging the residue alone")
     only = {u: c for u, c in candidates.items() if u in residue and u not in keep}
     return _with_files(pack.judge(ctx, setup, unit_files, only, accepted, 99), only) if only else {}
 

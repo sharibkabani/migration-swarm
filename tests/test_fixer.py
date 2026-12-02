@@ -317,3 +317,25 @@ def test_plan_limit_pauses_the_agent_then_continues_or_stops_cleanly(tmp_path, m
     calls.clear()
     with pytest.raises(plan_llm.PlanLimitReached):   # past plan.max_wait_s: a clean stop the core turns into "plan_limit"
         asyncio.run(fixer.run(make(max_wait=0), pack, {}, {"a.js": ["a.js"]}, ["a.js"], {}, []))
+
+
+def test_only_the_regressed_changes_are_dropped_when_the_rest_still_passes(tmp_path):
+    cfg = config.load(budget_usd=2.0)
+    ctx = RunContext("fx", "js-to-ts", tmp_path, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(2.0, cfg["prices"]))
+    ctx.git = lambda *a, **k: "abc"
+    ctx.llm = types.SimpleNamespace(model_for=lambda role: "anthropic:claude-sonnet-5-5", backend="api")
+    rounds = []
+
+    def judge(c, s, uf, cands, acc, layer):
+        rounds.append(sorted(cands))
+        # the agent's change to helper.js breaks it; its changes to res.js and util.js are fine without it
+        return {u: {"accepted": u != "helper.js", "reasons": [], "escapes": {}} for u in cands}
+
+    pack = types.SimpleNamespace(
+        fixer=lambda *a: ("sys", "task", [], lambda: ({u: {"files": {}} for u in ("res.js", "helper.js", "util.js")}, {})),
+        judge=judge)
+    out = asyncio.run(fixer.run(ctx, pack, {}, {"res.js": ["res.js"]}, ["res.js"], {}, ["helper.js", "util.js"],
+                                chat=Scripted(script=[AIMessage(content="done")])))
+    assert rounds == [["helper.js", "res.js", "util.js"], ["res.js", "util.js"]]   # no third, residue-only round
+    assert out["res.js"]["accepted"] and out["util.js"]["accepted"] and "helper.js" not in out
