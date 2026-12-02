@@ -123,3 +123,64 @@ async def plan_call(model: str, effort: str, max_tokens: int, system: str, user:
         raise RuntimeError(f"Claude Agent SDK error ({result.subtype}, status {result.api_error_status}): {msg[:500]}")
     return PlanReply("".join(texts) or (result.result or ""), usage_from_sdk(result.usage), result.stop_reason,
                      result.model_usage)
+
+
+async def plan_agent(model: str, effort: str, system: str, task: str, tools: list, *, max_turns: int,
+                     max_usd: float, on_step=None) -> tuple[int, Usage, str]:
+    """A tool-using agent on the Claude plan: the pack's Python tools become in-process MCP tools.
+    Returns (assistant turns, usage, stop reason). Raises PlanRateLimited when the plan's limit stops it."""
+    import asyncio
+    import inspect
+    from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, RateLimitEvent, ResultError, ResultMessage,
+                                  ToolUseBlock, create_sdk_mcp_server, query, tool)
+
+    def sdk_tool(fn):
+        params = inspect.signature(fn).parameters
+
+        def json_type(ann) -> str:  # annotations may be strings (from __future__ import annotations), e.g. "int | None"
+            a = ann if isinstance(ann, str) else getattr(ann, "__name__", str(ann))
+            return next((j for py, j in (("bool", "boolean"), ("int", "integer"), ("float", "number")) if py in a), "string")
+        schema = {"type": "object",
+                  "properties": {n: {"type": json_type(p.annotation)} for n, p in params.items()},
+                  "required": [n for n, p in params.items() if p.default is inspect.Parameter.empty]}
+
+        @tool(fn.__name__, (fn.__doc__ or fn.__name__).strip(), schema)
+        async def handler(args):
+            try:
+                out = await asyncio.to_thread(fn, **args)
+            except Exception as e:  # a tool error is the agent's feedback, not a crash
+                out = f"error: {type(e).__name__}: {e}"
+            return {"content": [{"type": "text", "text": str(out)}]}
+        return handler
+
+    sdk_tools = [sdk_tool(t) for t in tools]
+    server = create_sdk_mcp_server("pack", tools=sdk_tools)
+    opts = ClaudeAgentOptions(
+        tools=[], mcp_servers={"pack": server}, allowed_tools=[f"mcp__pack__{t.__name__}" for t in tools],
+        system_prompt=system, model=model.split(":", 1)[-1], max_turns=max_turns, effort=effort,
+        thinking={"type": "adaptive"}, max_budget_usd=max_usd, setting_sources=[], cwd=_cwd(),
+        extra_args={"no-session-persistence": None},
+        env={"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+    steps, rejected, result = 0, None, None
+    try:
+        async for m in query(prompt=task, options=opts):
+            if isinstance(m, AssistantMessage):
+                steps += 1
+                if on_step:
+                    on_step(steps, ", ".join(b.name.removeprefix("mcp__pack__") for b in m.content
+                                             if isinstance(b, ToolUseBlock)) or "done")
+            elif isinstance(m, RateLimitEvent) and m.rate_limit_info.status == "rejected":
+                rejected = m.rate_limit_info
+            elif isinstance(m, ResultMessage):
+                result = m
+    except ResultError:
+        if result is None:
+            raise
+    if result is None:
+        raise RuntimeError("Claude Agent SDK returned no result")
+    usage = usage_from_sdk(result.usage)
+    if result.is_error and (rejected is not None or result.api_error_status == 429):
+        ri = rejected
+        raise PlanRateLimited(ri.resets_at if ri else None, ri.rate_limit_type if ri else None,
+                              ((result.result or "") + " ".join(result.errors or []))[:200])
+    return steps, usage, result.subtype or ("error" if result.is_error else "success")

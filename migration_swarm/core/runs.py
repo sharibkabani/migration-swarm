@@ -42,8 +42,8 @@ def create(source_repo: str, migration: str, repo: RepoSpec, cfg: dict, run_id: 
     return ctx
 
 
-def load(run_id: str) -> RunContext:
-    run_dir = RUNS_DIR / run_id
+def load(run_id: str, base: Path | None = None) -> RunContext:
+    run_dir = (base or RUNS_DIR) / run_id
     meta = json.loads((run_dir / "run.json").read_text())
     cfg = json.loads((run_dir / "config.json").read_text())
     meter = CostMeter(cfg["budget_usd"], cfg["prices"], cfg.get("per_file_token_cap"))

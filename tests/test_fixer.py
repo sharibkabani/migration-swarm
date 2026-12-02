@@ -173,3 +173,35 @@ def test_cheap_agent_then_strong_agent_which_starts_from_the_cheap_agents_draft(
     assert starts == [{"a.ts": "w"}, {"a.ts": "cheap"}]   # the strong agent starts from the cheap agent's draft
     units = json.loads((rd / "units.json").read_text())
     assert units["a.js"]["status"] == "accepted" and units["a.js"]["model"] == "agent:escalation"
+
+
+def test_on_the_plan_backend_the_agent_runs_through_the_agent_sdk(tmp_path, monkeypatch):
+    from migration_swarm.core import plan_llm
+    from migration_swarm.core.budget import Usage
+
+    cfg = config.load(budget_usd=2.0)
+    ctx = RunContext("fx", "js-to-ts", tmp_path, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(2.0, cfg["prices"]))
+    ctx.git = lambda *a, **k: "HEAD"
+    ctx.llm = types.SimpleNamespace(model_for=lambda role: "anthropic:claude-sonnet-5-5", backend="plan")
+    drafts = {}
+
+    def write_file(path: str, content: str) -> str:
+        """Write a draft."""
+        drafts[path] = content
+        return "ok"
+
+    async def fake_plan_agent(model, effort, system, task, tools, *, max_turns, max_usd, on_step=None):
+        assert effort == "low" and "guidance" in task and max_usd <= 1.5
+        tools[0](path="a.ts", content="x")
+        on_step(1, "write_file")
+        return 1, Usage(input_tokens=1000, output_tokens=100), "success"
+
+    monkeypatch.setattr(plan_llm, "plan_agent", fake_plan_agent)
+    pack = types.SimpleNamespace(
+        fixer=lambda *a: ("sys", "task", [write_file], lambda: ({"a.js": {"files": dict(drafts)}}, {})),
+        judge=lambda c, s, uf, cands, acc, layer: {u: {"accepted": True, "reasons": [], "escapes": {}} for u in cands})
+    out = asyncio.run(fixer.run(ctx, pack, {}, {"a.js": ["a.js"]}, ["a.js"], {}, [], guidance="guidance"))
+    assert out["a.js"]["accepted"] and out["a.js"]["files"] == {"a.ts": "x"}
+    assert ctx.meter.calls == 1 and ctx.meter.spent_usd > 0
+    assert json.loads((tmp_path / "agent_steps.jsonl").read_text().splitlines()[0])["calls"] == "write_file"

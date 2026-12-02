@@ -124,7 +124,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
     # With a tail agent available, units the cheap workers cannot finish go to it instead of one-shot
     # escalations (measured: most escalation replies were unusable, and they were ~80% of spend).
     tail_agent = bool(getattr(pack, "fixer", None)) and (cfg.get("fixer") or {}).get("enabled", True) \
-        and getattr(ctx.llm, "backend", "api") == "api"
+        and getattr(ctx.llm, "backend", "api") in ("api", "plan")
     escalate = not tail_agent or bool((cfg.get("fixer") or {}).get("escalate_first", False))
     last_rung = n_retries + (2 if escalate else 0)
 

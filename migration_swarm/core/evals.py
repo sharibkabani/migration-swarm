@@ -45,11 +45,20 @@ def swarm_system(concurrency: int):
     def run(entry: dict, prep: dict, clone_src: Path, run_dir: Path, cfg: dict, pack=None) -> SystemOutput:
         c = {**cfg, "concurrency": concurrency}
         spec = pack.evaluate.spec_from_entry(entry)
-        ctx = runs.create(str(clone_src), pack.NAME, spec, c, run_id="swarm", ref=entry["pre_migration_sha"],
-                          base=run_dir)
-        ctx.llm = LLM(c, ctx.meter, ctx.run_id, ctx.migration, log=ctx.log, emit=ctx.emit)
-        start = time.monotonic()
-        asyncio.run(graph.execute(ctx, pack))
+        before = 0.0
+        if (run_dir / "swarm" / "checkpoints.sqlite").exists():  # interrupted earlier: continue, don't pay twice
+            ctx = runs.load("swarm", base=run_dir)
+            ev = [json.loads(l) for l in (ctx.run_dir / "events.jsonl").read_text().splitlines()] \
+                if (ctx.run_dir / "events.jsonl").exists() else []
+            before = ev[-1]["t"] - ev[0]["t"] if ev else 0.0  # active time before the interruption
+            resume = True
+        else:
+            ctx = runs.create(str(clone_src), pack.NAME, spec, c, run_id="swarm", ref=entry["pre_migration_sha"],
+                              base=run_dir)
+            resume = False
+        ctx.llm = LLM(ctx.cfg, ctx.meter, ctx.run_id, ctx.migration, log=ctx.log, emit=ctx.emit)
+        start = time.monotonic() - before
+        asyncio.run(graph.execute(ctx, pack, resume=resume))
         rep = json.loads((ctx.run_dir / "report.json").read_text())
         # wall time excludes time spent paused on Claude plan usage limits (reported separately)
         return SystemOutput(final_tree=ctx.workdir, wall_s=time.monotonic() - start - ctx.llm.paused_s, cost_usd=rep["cost"]["spent_usd"],
@@ -159,10 +168,11 @@ def run_eval(migration: str, manifest: Path, systems: list[str], *, runs_per_cel
                 print(f"[eval] {e['name']} / {s} / run {i}", flush=True)
                 row = {"system": s, "repo": e["name"], "run": i, "loc": prep["total_loc"]}
                 try:
-                    if run_dir.exists():
+                    resumable = s.startswith("swarm") and (run_dir / "swarm" / "checkpoints.sqlite").exists()
+                    if run_dir.exists() and not resumable:
                         import shutil
                         shutil.rmtree(run_dir)
-                    run_dir.mkdir(parents=True)
+                    run_dir.mkdir(parents=True, exist_ok=True)
                     fn = all_systems[s]
                     out = fn(e, prep, clone_src, run_dir, cfg, pack=pack) if s.startswith("swarm") else fn(e, prep, clone_src, run_dir, cfg)
                     m = pack.eval_score(e, prep, out.final_tree, run_dir / "eval")

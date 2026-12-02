@@ -15,6 +15,8 @@ Returns verdicts for those units; residue units always included.
 from __future__ import annotations
 
 import functools
+import time
+import json
 import threading
 import traceback
 
@@ -22,7 +24,7 @@ from langchain.agents import create_agent
 from langchain_core.messages import AIMessage
 from langgraph.errors import GraphRecursionError
 
-from migration_swarm.core import providers, runs
+from migration_swarm.core import plan_llm, providers, runs
 from migration_swarm.core.budget import Usage
 
 
@@ -38,10 +40,8 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
         ctx.log(f"fixer: skipped, ${left:.2f} of budget left")
         return {}
     model = ctx.llm.model_for(model_role)
-    if chat is None:
-        if getattr(ctx.llm, "backend", "api") != "api":
-            ctx.log("fixer: skipped (needs the api backend)")
-            return {}
+    on_plan = chat is None and getattr(ctx.llm, "backend", "api") == "plan"  # Claude plan: the Agent SDK runs the loop
+    if chat is None and not on_plan:
         # most agent steps are mechanical (read, edit, check): thinking is most of the cost, so effort is low
         chat = providers.chat_model(model, fx.get("effort", "low"), int(cfg["max_output_tokens"]),
                                     int(cfg["api_max_retries"]))
@@ -49,15 +49,48 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
     if guidance:
         task = guidance + "\n\n" + task
     tools = _serialized(tools)
+    files = [f for uid in residue for f in unit_files[uid]]
+    ctx.emit("agent_start", agent="__fixer__", role=model_role, unit="residue", files=files, model=model,
+             attempt=0, degraded=False)
+    start, steps, why = ctx.meter.spent_usd, 0, "done"
+    step_log = ctx.run_dir / "agent_steps.jsonl"
+
+    def record(n: int, calls: str) -> None:  # durable per-step log: where the agent's time and money went
+        with step_log.open("a") as f:
+            f.write(json.dumps({"t": round(time.time(), 3), "role": model_role, "step": n, "calls": calls,
+                                "spent_usd": round(ctx.meter.spent_usd - start, 5)}) + "\n")
+        ctx.emit("agent_progress", agent="__fixer__", chars=n, tail=f"step {n}: {calls}")
+
+    if on_plan:
+        try:
+            steps, usage, status = await plan_llm.plan_agent(
+                model, fx.get("effort", "low"), system, task, tools, max_turns=int(fx.get("max_steps", 60)),
+                max_usd=cap, on_step=record)
+            ctx.meter.settle(0.0, model, usage, key="__fixer__")
+            runs.write_status(ctx)
+            why = "done" if status == "success" else status
+        except plan_llm.PlanRateLimited as e:
+            why = f"plan limit: {e}"[:200]
+        except Exception as e:  # drafts made so far are still judged below
+            why = f"error: {type(e).__name__}: {e}"[:200]
+            (ctx.run_dir / "fixer_error.txt").write_text(traceback.format_exc())
+    else:
+        why = await _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start, record)
+        steps = sum(1 for _ in step_log.open()) if step_log.exists() else 0
+    spent = ctx.meter.spent_usd - start
+    ctx.log(f"fixer: {model_role} agent stopped ({why}) after {steps} model calls, ${spent:.2f}")
+    ctx.emit("agent_done", agent="__fixer__", unit="residue", cost_usd=round(spent, 4), error=None if why == "done" else why)
+    return _judge(ctx, pack, setup, unit_files, residue, accepted, collect)
+
+
+async def _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start, record) -> str:
+    """The agent loop for API backends (any LangChain provider)."""
     middleware = []
     if providers.supports_cache_control(model):  # the conversation grows every turn; cache it
         from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
         middleware.append(AnthropicPromptCachingMiddleware(unsupported_model_behavior="ignore"))
     agent = create_agent(chat, tools, system_prompt=system, middleware=middleware)
-    files = [f for uid in residue for f in unit_files[uid]]
-    ctx.emit("agent_start", agent="__fixer__", role=model_role, unit="residue", files=files, model=model,
-             attempt=0, degraded=False)
-    start, steps, why = ctx.meter.spent_usd, 0, "done"
+    why, steps = "done", 0
     try:
         async for update in agent.astream({"messages": [{"role": "user", "content": task}]}, stream_mode="updates",
                                           config={"recursion_limit": 2 * int(fx.get("max_steps", 60)) + 1}):
@@ -67,8 +100,7 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
                         steps += 1
                         ctx.meter.settle(0.0, model, Usage.from_langchain(m.usage_metadata), key="__fixer__")
                         runs.write_status(ctx)  # persist spend every step: a killed run still records it
-                        calls = ", ".join(c["name"] for c in m.tool_calls) or "done"
-                        ctx.emit("agent_progress", agent="__fixer__", chars=steps, tail=f"step {steps}: {calls}")
+                        record(steps, ", ".join(c["name"] for c in m.tool_calls) or "done")
             if ctx.meter.spent_usd - start > cap:
                 why = "budget cap"
                 break
@@ -77,9 +109,10 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
     except Exception as e:  # drafts made so far are still judged below; the judge is the safety net
         why = f"error: {type(e).__name__}: {e}"[:200]
         (ctx.run_dir / "fixer_error.txt").write_text(traceback.format_exc())
-    spent = ctx.meter.spent_usd - start
-    ctx.log(f"fixer: {model_role} agent stopped ({why}) after {steps} model calls, ${spent:.2f}")
-    ctx.emit("agent_done", agent="__fixer__", unit="residue", cost_usd=round(spent, 4), error=None if why == "done" else why)
+    return why
+
+
+def _judge(ctx, pack, setup, unit_files, residue, accepted, collect) -> dict:
     candidates, extra = collect()
     if not candidates:
         return {}
