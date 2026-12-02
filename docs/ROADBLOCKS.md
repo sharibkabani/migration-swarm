@@ -146,3 +146,27 @@ agent, and are scheduled first. The other workers start with the guidance. This 
 Sonnet lead decide what is hard and brief the Haiku workers". Live web research was left out: it adds per-search
 fees and latency, and the facts that matter here (installed packages, their exported types, the code's patterns)
 are given to the lead directly.
+
+## 9. The mocked tests missed every bug the live runs found
+
+**Evidence.** Every bug since 2026-11-30 got past the mocked tests and showed up only in a live run: the
+judge-import shadowing, parallel tool calls racing, the `this instanceof` trap, markers pasted from a malformed
+edit, and an added `module.exports` that crashed every test.
+
+**Approach (done).** Make the local tests look like real runs:
+- **Reply corpus** (`tests/test_reply_corpus.py`): all 329 raw worker replies saved by real runs, each with the
+  draft it was given. Every case must parse without a crash, without markers, and with only the unit's own
+  files, and must match its recorded outcome. With the marker fix switched off, it flags exactly the two real
+  `manipulation.js` replies. Rebuild it with `tests/fixtures/replies/build_corpus.py`. This is the
+  production-traces-as-regression-tests pattern of record-and-replay tools
+  ([TraceOps](https://ioteverythin.github.io/TraceOps), [cendor-cassette](https://pypi.org/project/cendor-cassette/1.1.1/)).
+- **Randomized edits** (`tests/test_edit_fuzz.py`): 500 seeded cases of exact, whitespace-shifted, ambiguous,
+  missing and malformed edits, checked against invariants and an independent reference. It also catches the
+  marker bug. This is in the style of [parso's diff fuzzer](https://sources.debian.org/src/parso/0.8.6-1/test/fuzz_diff_parser.py).
+- **Real emitted-JS pairs** (`tests/fixtures/emitted`): the export rule must flag cheerio's two export-adding
+  candidates and none of the 26 files accepted on yup; drift counts are pinned.
+- **Prototype-pattern fixture** (`tests/fixtures/protorepo`, Docker): the real judge accepts the interface plus
+  `this:` pattern workers are told to use, and rejects a `class` rewrite (drift) and an incomplete interface
+  (TS2339).
+
+Test count: 390 non-Docker (most are corpus cases, 0.6 s) and 13 Docker.

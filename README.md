@@ -65,10 +65,10 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design (sec
   Claude Pro/Max plan logins (with rate-limit pause/resume), multi-provider wiring (Claude, Gemini,
   OpenAI — Gemini and OpenAI are wired but not yet benchmarked), `uv`/`pip` packaging, stdio MCP
   server (`migration-swarm mcp`), and Claude Code plugin/skill (`.claude-plugin/`).
-- **Test coverage** — 53 non-Docker unit/integration tests covering planning, scheduling (optimistic
-  starts, reopen/repair), edits, inference, tail agents (tool serialization, rollback, the cheap-then-strong
-  order), judge/cheat detection, budget caps, resume, interactive flow, and the MCP server. 11 more
-  Docker-marked tests include end-to-end runs where the tail agent uses the real pack tools.
+- **Test coverage** — 390 non-Docker tests, most of them 329 real model replies replayed through the parser
+  (built from saved runs), plus 500 randomized edit cases, real emitted-JS pairs for the judge, and unit tests
+  of scheduling, triage, tail agents, budgets, resume, the TUI and the MCP server. 13 Docker tests run the
+  real judge end to end, including a fixture with old-style prototype classes.
 
 ### Pilot Results (Cheerio & Yup)
 

@@ -41,3 +41,18 @@ def test_added_export_statements_are_found_whatever_the_token_budget():
     assert added_exports(orig, orig) == []
     assert added_exports(orig, orig + "module\n.\nexports\n=\nparse\n")      # seen on cheerio
     assert added_exports(orig, orig + "if\n(\nx\n)\nthrow\ne\n") == []        # a small guard is fine
+
+
+def test_real_emitted_pairs_export_rule_and_drift_are_stable():
+    """Real canonical emitted JS from runs: cheerio's parse/cheerio candidates that added `module.exports = ...`
+    (one crashed every test), and every file accepted in a yup run (must not be flagged)."""
+    import gzip
+    import json
+    from pathlib import Path
+
+    from migration_swarm.migrations.js_to_ts.judge import added_exports, drift
+    pairs = json.loads(gzip.decompress((Path(__file__).parent / "fixtures/emitted/pairs.json.gz").read_bytes()))
+    assert sum(p["adds_export"] for p in pairs) == 2 and len(pairs) > 10
+    for p in pairs:
+        assert bool(added_exports(p["orig"], p["cand"])) == p["adds_export"], p["name"]
+        assert list(drift(p["orig"], p["cand"])[:2]) == p["drift"], p["name"]

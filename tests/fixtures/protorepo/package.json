@@ -1,0 +1,6 @@
+{
+  "name": "protorepo",
+  "version": "1.0.0",
+  "main": "lib/num.js",
+  "scripts": { "test": "node --test" }
+}
