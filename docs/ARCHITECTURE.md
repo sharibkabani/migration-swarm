@@ -440,3 +440,25 @@ The core is migration-agnostic. A pack is a module in `migration_swarm/migration
 Everything else is in the core and applies to every pack: scheduling (optimistic, reopen and repair), per-unit
 ladders, batch judging, triage routing and guidance, tail agents with all-or-nothing acceptance, budget metering,
 prompt caching, checkpointed resume, events and the dashboard, the MCP server and plugin.
+
+## 16. Plan backend agent, polish, plan limits (2026-12-02)
+
+- **Tail agent on the Claude plan.** With `--backend plan`, the tail agent runs through the Claude Agent SDK.
+  The pack's Python tools become in-process MCP tools (`plan_llm.plan_agent`), so plan runs get the full
+  pipeline, unbilled.
+- **Polish.** With budget left (`fixer.polish_max_usd`, default $0.50), the strong agent tightens degraded units
+  to the strict escape budgets, one unit at a time with the fewest escapes first. A unit that fails is rolled
+  back and stays degraded. Measured on cheerio (free, plan): both degraded files were tightened for $0.47,
+  ending at 24 casts/kLOC and 0 `any`, against Claude Code's 23 and 0.
+- **Degraded allowances.** These are unlimited by default and can be capped per file with a dict. On cheerio,
+  caps of 2 `any`, 15 casts and 10 non-null assertions cost 2 files and doubled the cost, so the default stays
+  unlimited and the polish pass does the tightening.
+- **Plan limits.** Worker calls and the tail agent share `LLM.note_plan_limit`: every plan call pauses until the
+  limit resets, and that time is excluded from wall time. Past `plan.max_wait_s` the run stops with
+  `stop_reason: plan_limit`, which `resume` continues from. An agent that made no calls does not re-judge its
+  inputs.
+- **Judge.** Added export statements (`module.exports =`, `exports.x =`, `export`) are always rejected, whatever
+  the added-token budget. An `export =` for a `declare`d name emitted `module.exports = parse;` for an undefined
+  name and crashed every test on cheerio. The agent's `check()` also runs the tests once the static checks pass.
+- **Note on plan runs.** They are unbilled but use the same 5-hour limit as the person's own Claude use. Three
+  cheerio runs in one evening exhausted it.

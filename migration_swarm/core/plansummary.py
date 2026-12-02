@@ -28,6 +28,8 @@ def estimate_cost(cfg: dict, files: list[str], workdir) -> tuple[float, float]:
     caps = fx.get("max_usd", 1.5)
     tail = sum(float(caps.get(r, 1.5) if isinstance(caps, dict) else caps) for r in fx.get("agents", ["escalation"])) \
         if fx.get("enabled", True) else 0.0  # the tail agent may use up to its cap
+    if fx.get("enabled", True) and fx.get("polish_degraded", True):
+        tail += float(fx.get("polish_max_usd", 0.5))
     return round(low + lead, 4), round(min(high + lead + tail, cfg["budget_usd"]), 4)
 
 

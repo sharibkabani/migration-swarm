@@ -44,13 +44,15 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design (sec
   Jasmine), with human ground-truth commits mapped for `cheerio`, `yup`, `marked`, and `hexo`.
 - **Core swarm engine (`migration_swarm/core/`)** — LangGraph workflow with SQLite checkpointing
   (`analyze → plan → setup → contract → triage → migrate → tail agent → finalize → report`), Tarjan SCC cycle
-  grouping, **triage** (one strong-model call marks the hard units, which start on the strong model, and
-  writes guidance every worker gets), optimistic scheduling (every unit starts at once; a unit broken by a
+  grouping, **triage** (one strong-model call marks the hard units, which get one cheap attempt and then go
+  to the tail agent, and writes guidance every worker gets), optimistic scheduling (every unit starts at once; a unit broken by a
   later acceptance is reopened), batch judging (merge-queue style), per-unit write/judge/retry ladders on the cheap model, an up-front shared contract designed
   by the strong model, and **tail agents**: host-side tool-using agents (LangChain `create_agent`, any
   provider) on the strong model, optionally preceded by a cheap one. It finishes the units the workers
   could not and may adjust accepted units. Its changes are judged as one set and rolled back entirely if
-  anything regresses. Also: prompt caching across retries, hard USD budget metering, raw-reply logs, and
+  anything regresses. A polish pass then tightens degraded files within a small cap. On a Claude plan login
+  the agent runs through the Agent SDK and pauses through plan limits. Also: prompt caching across retries,
+  hard USD budget metering, raw-reply logs, and
   `status` / `watch` / `cancel` / `resume` support.
 - **JS → TS migration pack (`migration_swarm/migrations/js_to_ts/`)** — `dependency-cruiser`
   analysis, deterministic baseline setup gate, pinned TypeScript 6.0.3 Docker tools image, shadow-build
