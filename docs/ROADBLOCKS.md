@@ -132,6 +132,10 @@ is problem 3.
 
 ## 8. The cheap model cannot do the central files
 
+**Measured on 2026-12-01 (yup, `2026-12-01-yup-v7`).** Triage marked `mixed`, `object` and `array` as hard. Those
+were exactly the 3 units the workers failed, and every unmarked unit passed. The Haiku phase took 229 s. The tail
+agent finished the 3 in 20 calls for $1.19. The result: full success in 626 s, against Claude Code's 920 s.
+
 **Evidence.** Every pilot run failed the same central files with Haiku. On yup these are `mixed` (the base class
 every schema inherits from), `object`, `array` and `string`. On cheerio they are `parse5`, `traversing`,
 `attributes` and `manipulation`. As a tool-using agent, Haiku fixed none of 3 such leftovers.

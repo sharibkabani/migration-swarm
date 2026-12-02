@@ -83,10 +83,16 @@ and no protected-test changes.
 | **Swarm** (`2026-11-30-swarm-fixer`) | cheerio | ✓ | 13/13 | 0 | 693/693 | 4.5 | 42.2 | 7% | **$1.58** | **12m 12s** |
 | `ts-migrate` (3 runs) | yup | ✗ | 26/26 | 9.0 | 572/572 | 160 | – | 1% | $0.00 | 9 s |
 | Claude Code single agent (Sonnet 5.5) | yup | ✓ | 26/26 | 0 | 572/572 | 0 | 29.6 | 4% | **$1.56** | **15m 21s** |
-| **Swarm** (`2026-11-30-yup-v4`) | yup | ✓ | 26/26 | 0 | 572/572 | 5.3 | 31.1 | 4% | **$1.35** | 21m 25s |
+| **Swarm** (`2026-12-01-yup-v7`, triage) | yup | ✓ | 26/26 | 0 | 572/572 | 9.5 | 35.9 | 5% | $1.88\* | **10m 26s** |
 
-Against a single Claude Code agent, the swarm is 45% cheaper and 42% faster on cheerio. On yup it is 13%
-cheaper but 40% slower. Both systems pass every check. Where the swarm is weaker is type quality: it uses more casts, keeps a
+\* The yup run was interrupted when the controlling Claude Code session ended, partway into the tail agent,
+and was resumed from its checkpoint. About $0.44 of agent spend was lost in the restart, so an uninterrupted run
+would have cost about $1.44. The wall time excludes the gap.
+
+Against a single Claude Code agent, the swarm is 45% cheaper and 42% faster on cheerio. On yup it is 32% faster
+and about the same cost: about 8% cheaper if the lost spend is excluded, 20% dearer if it is counted. Both
+systems pass every check. On yup, triage marked exactly the 3 files the cheap workers then failed
+(`mixed`, `object`, `array`), and every unmarked file passed. Both systems pass every check. Where the swarm is weaker is type quality: it uses more casts, keeps a
 few `any` in degraded files (the last worker try may exceed the escape budgets), and matches the
 maintainers' types less often on cheerio (7% vs 31%).
 
@@ -99,6 +105,9 @@ How we got here, measured on these repos:
 | Reopen/repair units broken by later acceptances | no leftover strict errors from late interface changes |
 | Tail agent instead of one-shot Sonnet escalations | yup from 25/26 files and $2.63 → full success at $1.64 |
 | Serialized agent tools; drafts judged even after an agent error | fixed a crash that lost an agent's $0.80 of work |
+| Batch judging (merge queue) | yup Haiku-and-judge phase 723 s → 336 s |
+| Triage (Sonnet lead marks hard units, briefs every worker) | yup: the 3 marked files were exactly the 3 the workers failed; Haiku phase 229 s |
+| Hard units: one cheap try, then the tail agent (not Sonnet one-shots) | free replay: Sonnet one-shots on yup's hard files all failed and would have cost $2.28 |
 | Cheap-model agent before the strong one; low effort for agent steps | yup $1.64 → $1.35, but 1,030 s → 1,285 s: the Haiku agent ($0.05) fixed none of the 3 leftovers, so it only added time |
 
 Also measured: a single interactive Codex session (`2026-11-27-codex`, unmetered) migrated cheerio in
@@ -106,8 +115,9 @@ Also measured: a single interactive Codex session (`2026-11-27-codex`, unmetered
 
 ### What's Next
 
-- Measure the newest pipeline (triage, batch judging, edit-only large files, check-on-edit agent tools) on
-  cheerio and yup; only batch judging has been measured so far (yup migrate phase 723 s → 336 s).
+- Rerun cheerio on the current pipeline. Its numbers above are from before triage and the tail agent redesign.
+- The tail agent is now most of the cost ($1.19 for 3 files on yup). It also leaves the degraded files with a few
+  `any`: let it tighten them when it has budget left.
 - Cut tail-agent cost and time further. On yup the Sonnet tail agent is still $1.12 of $1.35 and most of the
   wall time. The Haiku agent fixed nothing there, so it is now off by default
   (`fixer.agents: [worker, escalation]` turns it back on); not yet re-measured.
