@@ -170,3 +170,16 @@ edit, and an added `module.exports` that crashed every test.
   (TS2339).
 
 Test count: 390 non-Docker (most are corpus cases, 0.6 s) and 13 Docker.
+
+## 10. Plan runs and the 5-hour limit
+
+**Evidence.** Three cheerio runs on the Claude plan on 2026-12-01 used up a Pro 5-hour window. Their Haiku calls
+averaged 21k–31k input and 16k–24k output tokens each, against 7k–17k input and 5k output on API yup runs.
+Two one-line calls through the plan path (2026-12-02) showed the CLI adds only about 690 tokens of cached
+prompt per call, and its effort flag is passed through (`--effort`). The size comes from the work itself:
+cheerio's large files, whole-file replies on first attempts, and the prompt additions (each unit's inferred
+declarations, capped at 30k characters, and the triage guidance).
+
+**Approach.** Treat plan runs as costing the same work as API runs. Budget about one full cheerio-size run per
+Pro window, and ask before starting one. If plan-heavy use matters, lower the per-unit inferred-declaration cap
+first: it is the largest prompt addition, and it is cached only across retries of the same unit.
