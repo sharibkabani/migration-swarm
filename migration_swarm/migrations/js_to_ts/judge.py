@@ -186,7 +186,9 @@ def tests_with(ctx: RunContext, setup_info: dict, unit_files: dict[str, list[str
     Returns a short verdict for an agent: "tests pass" or what regressed."""
     baseline = TestResult(**{k: v for k, v in setup_info["baseline"].items()})
     emit_dir = ctx.run_dir / "emit"
-    files = {js: emit_dir / js for uid in migrated_units for js in unit_files[uid] if (emit_dir / js).exists()}
+    # migrated_units: the units being checked; plus every unit whose .ts is in the tree (e.g. reopened ones)
+    files = {js: emit_dir / js for uid, fs in unit_files.items() for js in fs
+             if (uid in migrated_units or (ctx.workdir / ts_name(js)).exists()) and (emit_dir / js).exists()}
     r = setup_mod.run_tests(ctx, setup_mod.build_overlay(ctx, files))
     if r.no_worse_than(baseline):
         return f"tests pass ({r.passed} passed, baseline {baseline.passed})"
@@ -196,7 +198,8 @@ def tests_with(ctx: RunContext, setup_info: dict, unit_files: dict[str, list[str
 
 def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list[str]],
                 candidates: dict[str, dict], accepted_units: list[str], layer: int) -> dict[str, Verdict]:
-    """candidates: uid -> {"files": {ts_path: content}, "degraded": bool}. unit_files: uid -> original .js paths."""
+    """candidates: uid -> {"files": {ts_path: content}, "degraded": bool}. unit_files: uid -> original .js paths.
+    accepted_units is informational: the test overlay is built from what is migrated in the tree."""
     commit = setup_info["setup_commit"]
     lifts = ctx.cfg["degraded_lifts"]  # {kind: per-file ceiling} for the degraded attempt, or a list = unlimited
     lifted_degraded = dict(lifts) if isinstance(lifts, dict) else set(lifts)
@@ -227,9 +230,13 @@ def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list
         nonlocal runs
         runs += 1
         files: dict[str, Path] = {}
-        for uid in accepted_units:
-            for js in unit_files[uid]:
-                files[js] = emit_dir / js
+        # Every migrated file in the tree runs as its emitted JS, whatever its unit's status: a unit reopened after
+        # acceptance keeps its committed .ts (and no .js) until its retry is judged. Status-based selection left it
+        # out and every test run crashed with "Cannot find module" (yup, 2026-12-03).
+        for uid, fs in unit_files.items():
+            for js in fs:
+                if uid not in candidates and (ctx.workdir / ts_name(js)).exists():
+                    files[js] = emit_dir / js
         for uid in testable:
             for js in unit_files[uid]:
                 files[js] = emit_dir / js if uid in included else _original_source(ctx, commit, js)
