@@ -490,3 +490,10 @@ fallback (one cheap attempt from the agent's draft). A Docker end-to-end test on
 real judge and real tools. Triage marks `base.js` hard, the lead types it, and the worker converting `num.js`
 receives `Base`'s typed declarations (`add(fn: Test): this;`). All files are accepted and the tests match the
 baseline.
+
+**Protected hubs (2026-12-03).** On the first lead run the lead converted all 3 hard yup units. Small files
+accepted afterwards (`sortByKeyOrder`, `boolean`, `date`) then changed their exported types and broke them, and
+the hubs were reopened and lost. Now the units triage marks hard are protected. A candidate whose acceptance
+breaks one is rejected and reverted, with the hub's new errors as its reasons, so the small file adapts to the
+hub, as the worker prompt already asks ("keep the exported API compatible"). Breaking any other unit still
+reopens that unit.

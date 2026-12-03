@@ -303,8 +303,24 @@ def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list
             if js and (ctx.workdir / d["file"]).exists():
                 b = broken.setdefault(js, {"reasons": [], "files": {d["file"]: (ctx.workdir / d["file"]).read_text()}})
                 b["reasons"].append(f"{d['file']}:{d['line']} TS{d['code']}: {d['message']}")
-        for uid in accepted_now:
-            verdicts[uid].collateral = broken
+        # Units triage marked hard (typed first, by the lead) are protected: a candidate that breaks one is rejected
+        # with the errors it caused, instead of reopening the hub (yup: small files' new exports broke the lead's
+        # mixed.js, which was reopened and lost). Other broken units are reported as collateral and reopened.
+        hard = {u for u, x in ((setup_info.get("brief") or {}).get("units") or {}).items() if x.get("hard")}
+        unit_of = {f: uid for uid, fs in unit_files.items() for f in fs}
+        hit = sorted({unit_of[js] for js in broken if js in unit_of} & hard)
+        if hit:
+            errors = [r for js in broken if unit_of.get(js) in hit for r in broken[js]["reasons"][:10]]
+            for uid in accepted_now:
+                verdicts[uid].accepted = False
+                verdicts[uid].reasons.append(
+                    f"accepting this breaks {', '.join(hit)}, which other modules are typed against; keep your "
+                    "exported types compatible with how it uses them:\n" + "\n".join(errors))
+                revert_unit(ctx, commit, unit_files[uid])
+            accepted_now = []
+        else:
+            for uid in accepted_now:
+                verdicts[uid].collateral = broken
     if accepted_now:
         ctx.commit(f"migration-swarm: layer {layer}: accept {len(accepted_now)} units", "\n".join(sorted(accepted_now)),
                    paths=("-A", *ctx.repo.source_dirs))
