@@ -43,9 +43,9 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design (sec
   `stylelint`, and `mathjs` (1,539 to 37,607 source LOC; CommonJS and ESM; Jest, Mocha, and
   Jasmine), with human ground-truth commits mapped for `cheerio`, `yup`, `marked`, and `hexo`.
 - **Core swarm engine (`migration_swarm/core/`)** — LangGraph workflow with SQLite checkpointing
-  (`analyze → plan → setup → contract → triage → migrate → tail agent → finalize → report`), Tarjan SCC cycle
-  grouping, **triage** (one strong-model call marks the hard units, which get one cheap attempt and then go
-  to the tail agent, and writes guidance every worker gets), optimistic scheduling (every unit starts at once; a unit broken by a
+  (`analyze → plan → setup → contract → triage → lead → migrate → tail agent → finalize → report`), Tarjan SCC cycle
+  grouping, **triage** (one strong-model call marks the hard units and writes guidance every worker gets), a
+  **lead** phase (the strong agent converts the hard units first, so the rest are typed against them), optimistic scheduling (every unit starts at once; a unit broken by a
   later acceptance is reopened), batch judging (merge-queue style), per-unit write/judge/retry ladders on the cheap model, an up-front shared contract designed
   by the strong model, and **tail agents**: host-side tool-using agents (LangChain `create_agent`, any
   provider) on the strong model, optionally preceded by a cheap one. It finishes the units the workers

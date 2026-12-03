@@ -68,3 +68,71 @@ def test_hard_ladder_is_one_cheap_attempt_then_the_tail_agent_or_two_strong_atte
     assert graph.ladder(1, 2, escalate=False, hard=True) is None          # then the tail agent
     assert graph.ladder(1, 2, escalate=True, hard=True) == ("escalation", True)
     assert graph.ladder(2, 2, escalate=True, hard=True) is None
+
+
+def _lead_run(tmp_path, monkeypatch, lead_accepts: bool):
+    from langchain_core.messages import AIMessage
+    from migration_swarm.core import fixer
+    from tests.test_fixer import Scripted
+
+    order = []
+
+    class FakeLLM:
+        backend = "api"
+
+        def model_for(self, role):
+            return "anthropic:claude-haiku-5-5" if role == "worker" else "anthropic:claude-sonnet-5-5"
+
+        async def complete(self, role, system, user, *, key, model_role=None, **_):
+            text = ('{"global": "", "units": {"core.js": {"hard": true, "notes": "base class"}}}'
+                    if key == "__triage__" else "")
+            return types.SimpleNamespace(text=text, stop_reason="end_turn", cost_usd=0.0, model="fake",
+                                         usage=types.SimpleNamespace(prompt_tokens=1, output_tokens=1))
+
+    monkeypatch.setattr(fixer.providers, "chat_model", lambda *a: Scripted(script=[AIMessage(content="done")]))
+    rd = tmp_path / "run"
+    rd.mkdir()
+    cfg = config.load(budget_usd=3.0, concurrency=4)
+    ctx = RunContext("lead", "js-to-ts", rd, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(3.0, cfg["prices"]))
+    ctx.git = lambda *a, **k: "HEAD"
+    ctx.llm = FakeLLM()
+    files = ["core.js", "dep.js", "util.js"]
+
+    def fix(c, s, uf, residue, units):
+        order.append(("agent", tuple(residue)))
+        return "sys", "task", [], lambda: ({u: {"files": {u.replace(".js", ".ts"): "agent draft"}} for u in residue}, {})
+
+    def judge(c, s, uf, cands, acc, layer):
+        order.append(("judge", tuple(sorted(cands))))
+        return {u: {"accepted": layer != 99 or lead_accepts, "reasons": [] if lead_accepts else ["TS2339"], "escapes": {}}
+                for u in cands}
+
+    def prompt(c, s, fs, retry, degraded):
+        order.append(("worker", fs[0], (retry or {}).get("previous")))
+        return "sys", "u"
+
+    pack = types.SimpleNamespace(
+        DESCRIPTION="X -> Y", ESCAPE_KEYS=[], finalize=lambda _c, _s: {}, setup=lambda _c: {}, judge=judge, fixer=fix,
+        analyze=lambda _c: {"files": files, "edges": {"dep.js": ["core.js"], "core.js": [], "util.js": []},
+                            "loc": {f: 1 for f in files}, "total_loc": 3, "cycles": []},
+        triage_context=lambda c, s, uf: "units", worker_prompt=prompt,
+        parse_worker_output=lambda text, exp, prev, outcomes=None: ({f.replace(".js", ".ts"): "w" for f in exp}, [], []))
+    asyncio.run(graph.execute(ctx, pack))
+    return order, json.loads((rd / "units.json").read_text())
+
+
+def test_lead_converts_hard_units_before_any_worker_starts(tmp_path, monkeypatch):
+    order, units = _lead_run(tmp_path, monkeypatch, lead_accepts=True)
+    assert order[0] == ("agent", ("core.js",))                    # the lead runs first, on the hard unit only
+    assert order[1] == ("judge", ("core.js",))
+    workers = [o[1] for o in order if o[0] == "worker"]
+    assert "core.js" not in workers and set(workers) == {"dep.js", "util.js"}   # accepted: no worker touches it
+    assert units["core.js"]["status"] == "accepted" and units["core.js"]["model"] == "agent:lead"
+
+
+def test_a_hard_unit_the_lead_fails_gets_one_cheap_attempt_from_the_agents_draft(tmp_path, monkeypatch):
+    order, units = _lead_run(tmp_path, monkeypatch, lead_accepts=False)
+    core = [o for o in order if o[0] == "worker" and o[1] == "core.js"]
+    assert len(core) == 1 and core[0][2] == {"core.ts": "agent draft"}
+    assert units["core.js"]["status"] == "accepted" and units["core.js"]["attempts"] == 1   # Haiku finished it

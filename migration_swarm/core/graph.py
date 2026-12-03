@@ -370,6 +370,42 @@ def build(ctx: RunContext, pack) -> StateGraph:
         (ctx.run_dir / "brief.json").write_text(json.dumps(b, indent=1))
         return {"setup": {**setup, "brief": b}}
 
+    async def lead_node(state: RunState) -> dict:
+        """Hard units first (fixer.lead_hard): the strong tail agent converts the units triage marked hard, iterating
+        with the judge, before any cheap worker starts. Other units then convert against their typed declarations
+        instead of the old source (swarm only what splits cleanly; pilot runs failed the units inheriting from an
+        untyped central one). A hard unit the lead does not finish gets its cheap attempt from the agent's draft."""
+        fx = cfg.get("fixer") or {}
+        setup_of["setup"] = state["setup"]
+        hard = [uid for uid, u in state["units"].items() if u["status"] == "pending" and is_hard(uid)]
+        if not hard or not tail_agent or not fx.get("lead_hard", True):
+            return {}
+        status(phase="lead")
+        ctx.emit("phase", phase="lead", detail=f"strong agent converts {len(hard)} hard units before the workers start")
+        units = dict(state["units"])
+        try:
+            verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], hard, units, [],
+                                       guidance=guidance(hard), max_usd=float(fx.get("lead_max_usd", 1.0)))
+        except BudgetExceeded as e:
+            ctx.log(f"lead: stopped: {e}")
+            return {"stop_reason": "plan_limit" if isinstance(e, PlanLimitReached) else "budget"}
+        except Exception as e:  # a bonus pass: the workers and the tail agent still run
+            ctx.log(f"lead: crashed, the workers start anyway: {type(e).__name__}: {e}")
+            return {}
+        for uid, v in verdicts.items():
+            if uid not in hard:
+                continue
+            u = units[uid]
+            entry = {"attempt": u["attempts"], "model": "agent:lead", "reasons": v["reasons"], "escapes": v["escapes"],
+                     "output_files": None if v["accepted"] else v.get("files")}  # not an attempt: the ladder still runs
+            units[uid] = {**u, "history": [*u["history"], entry],
+                          **({"status": "accepted", "model": "agent:lead", "escapes": v["escapes"]} if v["accepted"] else {})}
+            ctx.emit("verdict", unit=uid, files=state["unit_files"][uid], attempt=0,
+                     status="accepted" if v["accepted"] else "rejected", reasons=v["reasons"][:3])
+        (ctx.run_dir / "units.json").write_text(json.dumps(units))
+        ctx.log(f"lead: {sum(1 for u in hard if units[u]['status'] == 'accepted')} of {len(hard)} hard units accepted")
+        return {"units": units}
+
     async def migrate_node(state: RunState) -> dict:
         setup, unit_files = state["setup"], state["unit_files"]
         setup_of["setup"] = setup
@@ -649,6 +685,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
     g.add_node("setup", setup_node)
     g.add_node("contract", contract_node)
     g.add_node("triage", triage_node)
+    g.add_node("lead", lead_node)
     g.add_node("migrate", migrate_node)
     g.add_node("fixer", fixer_node)
     g.add_node("finalize", finalize_node)
@@ -658,7 +695,8 @@ def build(ctx: RunContext, pack) -> StateGraph:
     g.add_edge("plan", "setup")
     g.add_conditional_edges("setup", lambda s: "finalize" if s.get("stop_reason") else "contract", ["finalize", "contract"])
     g.add_conditional_edges("contract", lambda s: "finalize" if s.get("stop_reason") else "triage", ["finalize", "triage"])
-    g.add_conditional_edges("triage", lambda s: "finalize" if s.get("stop_reason") else "migrate", ["finalize", "migrate"])
+    g.add_conditional_edges("triage", lambda s: "finalize" if s.get("stop_reason") else "lead", ["finalize", "lead"])
+    g.add_conditional_edges("lead", lambda s: "finalize" if s.get("stop_reason") else "migrate", ["finalize", "migrate"])
     g.add_edge("migrate", "fixer")
     g.add_edge("fixer", "finalize")
     g.add_edge("finalize", "report")

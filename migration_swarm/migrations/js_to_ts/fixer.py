@@ -56,7 +56,11 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
             t = ts_name(js)  # start from the workers' last draft, else the compiler-inferred one, else the source
             prev = last.get(t) if last.get(t) and not prompts.MARKER.search(last[t]) else None  # never a broken draft
             drafts[t] = base[t] = prev or seed.get(t) or ctx.git("show", f"{commit}:{js}") + "\n"
-        reasons = (hist[-1]["reasons"] if hist else [])[:10]
+        if not hist:  # the lead pass: no worker has tried it; other units will be typed against your result
+            lines.append(f"`{uid}`: convert it first. Other modules depend on it and are converted after it, against "
+                         "the types you give it, so make its exported and instance types precise and complete.")
+            continue
+        reasons = hist[-1]["reasons"][:10]
         lines.append(f"`{uid}` (not converted; your draft starts from the workers' last attempt) was rejected for:\n"
                      + "\n".join(f"- {r[:400]}" for r in reasons))
     lines.insert(0, f"Files to finish: {', '.join(sorted(targets))}. Already converted (editable): "

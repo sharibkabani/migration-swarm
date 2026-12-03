@@ -463,3 +463,30 @@ prompt caching, checkpointed resume, events and the dashboard, the MCP server an
   name and crashed every test on cheerio. The agent's `check()` also runs the tests once the static checks pass.
 - **Note on plan runs.** They are unbilled but use the same 5-hour limit as the person's own Claude use. Three
   cheerio runs in one evening exhausted it.
+
+## 17. Lead phase: hard units first (2026-12-03)
+
+```
+analyze → plan → setup → contract → triage → lead → migrate (cheap workers) → tail agent → polish → finalize → report
+```
+
+**Why.** Antigravity's swarm guidance says to swarm only work that "can proceed independently" and to split it
+so pieces "don't collide"; tightly coupled work goes to a single strong agent
+([docs](https://antigravity.google/docs/swarm/)). Our pilots showed the cost of ignoring that. On yup,
+`mixed.js` (the base class every schema inherits from) stayed untyped until the tail agent at the end. Meanwhile
+the workers converted `string`, `date` and `array` against its old JavaScript and failed, and typing `mixed.js`
+afterwards broke files that had already been accepted.
+
+**How** (`lead_node`, `fixer.lead_hard`, `fixer.lead_max_usd` default $1.00). After triage, the strong tail
+agent converts only the hard units, with the judge's checks and tests in its loop, before any worker starts.
+- An accepted hard unit is done. Its dependents are converted against its typed declarations, because the judge
+  emits them and `deps_declarations` reads them.
+- A hard unit the lead does not finish keeps its one cheap attempt, which starts from the agent's draft. Then the
+  tail agent handles whatever is left.
+- The lead's history entry is not an attempt, so the ladder is unchanged.
+
+**Tests.** A mocked test checks the order (lead first, hard units never sent to workers when accepted) and the
+fallback (one cheap attempt from the agent's draft). A Docker end-to-end test on the prototype fixture uses the
+real judge and real tools. Triage marks `base.js` hard, the lead types it, and the worker converting `num.js`
+receives `Base`'s typed declarations (`add(fn: Test): this;`). All files are accepted and the tests match the
+baseline.
