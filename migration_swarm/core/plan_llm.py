@@ -125,25 +125,32 @@ async def plan_call(model: str, effort: str, max_tokens: int, system: str, user:
                      result.model_usage)
 
 
+def tool_schema(fn) -> dict:
+    """JSON schema of a pack tool's parameters for the Agent SDK. Annotations may be strings
+    (from __future__ import annotations), e.g. "int | None" or "list[dict]"."""
+    import inspect
+    params = inspect.signature(fn).parameters
+
+    def prop(ann) -> dict:
+        a = ann if isinstance(ann, str) else getattr(ann, "__name__", str(ann))
+        if "list" in a:
+            return {"type": "array", "items": {"type": "object"}}
+        return {"type": next((j for py, j in (("bool", "boolean"), ("int", "integer"), ("float", "number")) if py in a),
+                             "string")}
+    return {"type": "object", "properties": {n: prop(p.annotation) for n, p in params.items()},
+            "required": [n for n, p in params.items() if p.default is inspect.Parameter.empty]}
+
+
 async def plan_agent(model: str, effort: str, system: str, task: str, tools: list, *, max_turns: int,
                      max_usd: float, on_step=None) -> tuple[int, Usage, str]:
     """A tool-using agent on the Claude plan: the pack's Python tools become in-process MCP tools.
     Returns (assistant turns, usage, stop reason). Raises PlanRateLimited when the plan's limit stops it."""
     import asyncio
-    import inspect
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, RateLimitEvent, ResultError, ResultMessage,
                                   ToolUseBlock, create_sdk_mcp_server, query, tool)
 
     def sdk_tool(fn):
-        params = inspect.signature(fn).parameters
-
-        def json_type(ann) -> str:  # annotations may be strings (from __future__ import annotations), e.g. "int | None"
-            a = ann if isinstance(ann, str) else getattr(ann, "__name__", str(ann))
-            return next((j for py, j in (("bool", "boolean"), ("int", "integer"), ("float", "number")) if py in a), "string")
-        schema = {"type": "object",
-                  "properties": {n: {"type": json_type(p.annotation)} for n, p in params.items()},
-                  "required": [n for n, p in params.items() if p.default is inspect.Parameter.empty]}
-
+        schema = tool_schema(fn)
         @tool(fn.__name__, (fn.__doc__ or fn.__name__).strip(), schema)
         async def handler(args):
             try:

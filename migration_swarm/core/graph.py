@@ -51,12 +51,12 @@ class RunState(TypedDict, total=False):
 def ladder(attempt: int, n: int, escalate: bool = True, hard: bool = False) -> tuple[str, bool] | None:
     """(model_role, degraded) for an attempt index, or None when the unit has exhausted the ladder.
     escalate=False: worker rungs only (a tail agent finishes what the workers cannot).
-    hard=True (triage judged the unit beyond the cheap model): with a tail agent, one cheap attempt (with the brief)
-    and then the agent, which iterates with the checks; strong one-shots on such units failed and cost the most
-    (a replay on yup: $2.28 of failed Sonnet one-shots on three files). Without a tail agent: two strong attempts."""
+    hard=True (triage judged the unit beyond the cheap model): with a tail agent, no worker attempt at all, the
+    agent iterates with the checks; strong one-shots on such units failed and cost the most (a replay on yup: $2.28
+    of failed Sonnet one-shots on three files). Without a tail agent: two strong attempts."""
     if hard:
-        if not escalate:
-            return ("worker", False) if attempt == 0 else None
+        if not escalate:  # straight to the tail agent: the cheap model's one attempt never produced usable output
+            return None   # on a hard unit in the pilot runs (cut off, no code block), and cost minutes
         return ("escalation", attempt == 1) if attempt <= 1 else None
     if not escalate:  # the last worker rung may use the lifted (degraded) budgets, e.g. a few more casts
         return ("worker", attempt == n) if attempt <= n else None
@@ -666,6 +666,13 @@ def build(ctx: RunContext, pack) -> StateGraph:
                     requests += new
             if stop["reason"]:
                 return
+            if u["status"] == "pending":  # no rung for it (a hard unit, with a tail agent): hand it to the agent
+                u = {**u, "status": "failed", "history": [*u["history"], {
+                    "attempt": u["attempts"], "model": "triage", "reasons": ["hard unit: finished by the tail agent"]}]}
+                units[uid], status_of[uid] = u, "failed"
+                save()
+                ctx.emit("verdict", unit=uid, files=unit_files[uid], attempt=u["attempts"], status="failed",
+                         reasons=["hard unit: finished by the tail agent"])
             if requests:
                 log, why = await steward_step(setup, requests, uid)
                 steward_log.extend(log)

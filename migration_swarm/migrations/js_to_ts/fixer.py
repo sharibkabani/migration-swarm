@@ -21,7 +21,7 @@ Rules (a deterministic judge checks every changed file, then runs the test suite
 
 Tools:
 - read_file(path, start, end): numbered lines of a file (your draft for files you changed). `orig:<path.js>` reads the original JavaScript. Read only the ranges you need.
-- edit_file(path, search, replace): replace one unique snippet. write_file(path, content) replaces a whole file; use it only for small files. Both return the result of check() after the change, so you rarely need to call check() yourself.
+- edit_many(path, edits): several changes to one file at once, as a list of {{"search": ..., "replace": ...}}, followed by one check(). Prefer it: every tool call costs a model step, and every check runs the tests. edit_file(path, search, replace) makes a single change. write_file(path, content) replaces a whole file; use it only for small files. All three return the result of check(), so you rarely need to call check() yourself.
 - check(): the judge's static checks on everything you changed, plus errors your changes cause elsewhere; when those pass, it also runs the test suite.
 Fix what is reported and stop when it reports "all static checks pass; tests pass". Be economical: every tool result stays in your context, and several independent edits can go in one turn."""
 
@@ -106,27 +106,37 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
             return f"refused: {e}"
         return "written. check(): " + check()
 
+    def _apply(path: str, text: str, search: str, replace: str) -> tuple[str | None, str]:
+        """One snippet edit on `text`: exact unique match, else a whitespace-insensitive whole-line match."""
+        hits = text.count(search) if search else 0
+        if hits == 1:  # exact snippet (may be part of a line)
+            return text.replace(search, replace, 1), ""
+        if hits > 1:
+            return None, f"`search` matches {hits} places; include more surrounding text"
+        problems: list[str] = []
+        block = f"<<<<<<< SEARCH {path}\n{search.rstrip(chr(10))}\n=======\n{replace.rstrip(chr(10))}\n>>>>>>> REPLACE\n"
+        out = prompts.apply_edits(block, {path: text}, problems)
+        return (None, problems[0]) if problems else (out[path], "")
+
     def edit_file(path: str, search: str, replace: str) -> str:
         """Replace one unique occurrence of `search` in an editable .ts file with `replace`."""
+        return edit_many(path, [{"search": search, "replace": replace}])
+
+    def edit_many(path: str, edits: list[dict]) -> str:
+        """Apply several edits to one editable file in order (each {"search", "replace"}), then run check() once.
+        All or nothing: if any edit does not apply, none are kept."""
         if path not in editable:
             return f"refused: `{path}` is not an editable file"
         text = current(path) or ""
-        hits = text.count(search) if search else 0
-        if hits == 1:  # exact snippet (may be part of a line)
-            try:
-                _set(path, text.replace(search, replace, 1))
-            except ValueError as e:
-                return f"refused: {e}"
-            return "edited. check(): " + check()
-        if hits > 1:
-            return f"`search` matches {hits} places; include more surrounding text"
-        problems: list[str] = []  # fall back to a whitespace-insensitive whole-line match
-        block = f"<<<<<<< SEARCH {path}\n{search.rstrip(chr(10))}\n=======\n{replace.rstrip(chr(10))}\n>>>>>>> REPLACE\n"
-        out = prompts.apply_edits(block, {path: text}, problems)
-        if problems:
-            return problems[0]
-        _set(path, out[path])
-        return "edited. check(): " + check()
+        for n, e in enumerate(edits, 1):
+            text, err = _apply(path, text, str(e.get("search", "")), str(e.get("replace", "")))
+            if text is None:
+                return f"edit {n} of {len(edits)}: {err}; nothing was applied"
+        try:
+            _set(path, text)
+        except ValueError as e:
+            return f"refused: {e}"
+        return f"edited ({len(edits)} change{'s' if len(edits) != 1 else ''}). check(): " + check()
 
     def changed_units() -> dict[str, dict]:
         """uid -> candidate for every unit whose files the agent changed (residue units always)."""
@@ -169,4 +179,4 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
     b = ctx.cfg["escape_budgets"]
     system = SYSTEM.format(as_cast=b["as_cast"], nn=b["non_null_assertion"],
                            module_rules=prompts.MODULE_RULES[setup["module_style"]], shared_path=shared)
-    return system, "\n\n".join(lines), [read_file, edit_file, write_file, check], collect
+    return system, "\n\n".join(lines), [read_file, edit_many, edit_file, write_file, check], collect

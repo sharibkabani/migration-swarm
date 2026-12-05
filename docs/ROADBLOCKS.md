@@ -208,3 +208,19 @@ first: it is the largest prompt addition, and it is cached only across retries o
 - Polish runs only once every unit is converted.
 - Kept: the bug fixes since v7 (the test overlay, markers, export rule, plan limits, the middle judging round,
   protected hubs).
+
+## 12. yup on 2026-12-05: 25/26, the tail agent ran out of budget
+
+**Evidence.** After the regression fix, Haiku failed only the 3 hard units again, as in the successful runs. Two
+things kept the run from a full success:
+- **Haiku's one attempt on each hard unit was useless:** every one was cut off or had no code block, in this run
+  and in v7.
+- **The tail agent worked one small edit per model step:** 29 steps (46 edits, 25 reads), about 21 s and $0.05
+  each, and every edit triggered a full check including the tests. It fixed `mixed` and `array`, then hit its
+  $1.50 cap on `object`.
+
+**Changes.**
+- Hard units skip the worker ladder when a tail agent exists and go straight to it.
+- The agent gets `edit_many(path, edits)`: several changes to one file in one call, all or nothing, followed by
+  one check. The prompt prefers it.
+- The Agent SDK tool schema maps list arguments to arrays.

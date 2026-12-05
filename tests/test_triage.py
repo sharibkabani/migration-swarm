@@ -63,9 +63,8 @@ def test_triage_routes_hard_units_to_the_strong_model_and_briefs_every_worker(tm
     assert json.loads((rd / "brief.json").read_text())["units"]["big.js"]["hard"] is True
 
 
-def test_hard_ladder_is_one_cheap_attempt_then_the_tail_agent_or_two_strong_attempts_without_one():
-    assert graph.ladder(0, 2, escalate=False, hard=True) == ("worker", False)
-    assert graph.ladder(1, 2, escalate=False, hard=True) is None          # then the tail agent
+def test_hard_units_go_straight_to_the_tail_agent_or_get_two_strong_attempts_without_one():
+    assert graph.ladder(0, 2, escalate=False, hard=True) is None          # no worker attempt: the tail agent
     assert graph.ladder(1, 2, escalate=True, hard=True) == ("escalation", True)
     assert graph.ladder(2, 2, escalate=True, hard=True) is None
 
@@ -132,8 +131,9 @@ def test_lead_converts_hard_units_before_any_worker_starts(tmp_path, monkeypatch
     assert units["core.js"]["status"] == "accepted" and units["core.js"]["model"] == "agent:lead"
 
 
-def test_a_hard_unit_the_lead_fails_gets_one_cheap_attempt_from_the_agents_draft(tmp_path, monkeypatch):
+def test_a_hard_unit_the_lead_fails_goes_to_the_tail_agent_not_a_worker(tmp_path, monkeypatch):
     order, units = _lead_run(tmp_path, monkeypatch, lead_accepts=False)
-    core = [o for o in order if o[0] == "worker" and o[1] == "core.js"]
-    assert len(core) == 1 and core[0][2] == {"core.ts": "agent draft"}
-    assert units["core.js"]["status"] == "accepted" and units["core.js"]["attempts"] == 1   # Haiku finished it
+    assert not [o for o in order if o[0] == "worker" and o[1] == "core.js"]     # never sent to a cheap worker
+    agents = [o for o in order if o[0] == "agent"]
+    assert agents[0] == ("agent", ("core.js",)) and ("agent", ("core.js",)) in agents[1:]   # lead, then tail agent
+    assert units["core.js"]["status"] == "failed" and units["core.js"]["attempts"] == 1   # the tail agent's
