@@ -1,4 +1,5 @@
-"""Tail-agent tools: edit_many (several edits, one check, all or nothing) and the Agent SDK tool schema."""
+"""Tail-agent tools: edit_many (several edits, one check, all or nothing, edited lines shown), check() output that
+does not repeat problems in full, and the Agent SDK tool schema."""
 
 import importlib
 import types
@@ -45,6 +46,23 @@ def test_edit_many_is_all_or_nothing(tmp_path, monkeypatch):
                                       {"search": "not in the file", "replace": "x"}])
     assert "edit 2 of 2" in out and "nothing was applied" in out
     assert "a: number" not in collect()[0]["lib/a.js"]["files"]["lib/a.ts"]
+
+
+def test_edit_result_shows_the_edited_lines_with_new_numbers(tmp_path, monkeypatch):
+    t, _, _ = _tools(tmp_path, monkeypatch)
+    out = t["edit_many"]("lib/a.ts", [{"search": "function g(b)", "replace": "// typed\nfunction g(b: string): string"}])
+    assert "    4 // typed\n    5 function g(b: string): string" in out
+    assert "    1 function f(a)" not in out                     # only the edited region (and 2 lines around it)
+
+
+def test_check_shows_a_problem_in_full_once_then_as_a_short_line():
+    seen: set[str] = set()
+    long = "lib/a.ts:10 TS2322: Type 'string' is not assignable to type 'number'." + " detail" * 40
+    first = fixer_mod._report([long], seen)
+    assert first == long[:500]
+    again = fixer_mod._report([long.replace(":10 ", ":12 "), "lib/a.ts:3 TS7006: new"], seen)  # the line moved
+    assert again.startswith("lib/a.ts:3 TS7006: new\nstill present (1, shown in full before):")
+    assert "lib/a.ts:12 TS2322" in again and len(again) < 250
 
 
 def test_tool_schema_for_the_agent_sdk_maps_lists_and_optional_ints():

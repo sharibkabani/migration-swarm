@@ -4,6 +4,8 @@ the judge's static checks on every changed file plus the rest of the project, an
 
 from __future__ import annotations
 
+import re
+
 from migration_swarm.core.context import RunContext
 from migration_swarm.migrations.js_to_ts import prompts
 # not `from ..js_to_ts import judge`: the package's `judge` attribute is its judge() hook, not this module
@@ -21,7 +23,7 @@ Rules (a deterministic judge checks every changed file, then runs the test suite
 
 Tools:
 - read_file(path, start, end): numbered lines of a file (your draft for files you changed). `orig:<path.js>` reads the original JavaScript. Read only the ranges you need.
-- edit_many(path, edits): several changes to one file at once, as a list of {{"search": ..., "replace": ...}}, followed by one check(). Prefer it: every tool call costs a model step, and every check runs the tests. edit_file(path, search, replace) makes a single change. write_file(path, content) replaces a whole file; use it only for small files. All three return the result of check(), so you rarely need to call check() yourself.
+- edit_many(path, edits): several changes to one file at once, as a list of {{"search": ..., "replace": ...}}, followed by one check(). Prefer it: every tool call costs a model step, and every check runs the tests. edit_file(path, search, replace) makes a single change. write_file(path, content) replaces a whole file; use it only for small files. All three return the result of check(), so you rarely need to call check() yourself; edits also show the changed lines with their new numbers, so re-read a file only for parts you have not seen.
 - check(): the judge's static checks on everything you changed, plus errors your changes cause elsewhere; when those pass, it also runs the test suite.
 Fix what is reported and stop when it reports "all static checks pass; tests pass". Be economical: every tool result stays in your context, and several independent edits can go in one turn."""
 
@@ -66,6 +68,7 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
     lines.insert(0, f"Files to finish: {', '.join(sorted(targets))}. Already converted (editable): "
                     f"{', '.join(sorted(migrated)) or 'none'}.")
     root = ctx.workdir.resolve()
+    reported: set[str] = set()  # problems check() has already shown in full (they stay in the agent's context)
 
     def current(path: str) -> str | None:
         if path in drafts:
@@ -136,7 +139,8 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
             _set(path, text)
         except ValueError as e:
             return f"refused: {e}"
-        return f"edited ({len(edits)} change{'s' if len(edits) != 1 else ''}). check(): " + check()
+        return (f"edited ({len(edits)} change{'s' if len(edits) != 1 else ''}); now:\n"
+                + _snippets(drafts[path], [str(e.get("replace", "")) for e in edits]) + "\ncheck(): " + check())
 
     def changed_units() -> dict[str, dict]:
         """uid -> candidate for every unit whose files the agent changed (residue units always)."""
@@ -165,7 +169,7 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
         reasons = [r for v in verdicts.values() for r in v.reasons]
         reasons += [f"{d['file']}:{d['line']} TS{d['code']}: {d['message']}" for d in collateral[:15]]
         if reasons:
-            return "\n".join(r[:500] for r in reasons[:30])
+            return _report(reasons[:30], reported)
         # static checks pass: run the tests too, as the judge will (runtime problems are invisible to tsc)
         migrated_units = sorted({unit_of[source_of[t]] for t in migrated} | set(cands))
         return "all static checks pass; " + tests_with(ctx, setup, unit_files, migrated_units)
@@ -180,3 +184,39 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
     system = SYSTEM.format(as_cast=b["as_cast"], nn=b["non_null_assertion"],
                            module_rules=prompts.MODULE_RULES[setup["module_style"]], shared_path=shared)
     return system, "\n\n".join(lines), [read_file, edit_many, edit_file, write_file, check], collect
+
+
+def _report(reasons: list[str], reported: set[str]) -> str:
+    """Problems for the agent: new ones in full, ones it was already shown cut to a short line (every check result
+    stays in its context, so repeating them in full on every edit only pays for the same tokens again)."""
+    new, old = [], []
+    for r in reasons:
+        key = re.sub(r"\d+", "#", r)  # the same problem after an edit moved its line
+        (old if key in reported else new).append(r)
+        reported.add(key)
+    out = [r[:500] for r in new]
+    if old:
+        out.append(f"still present ({len(old)}, shown in full before):")
+        out += ["  " + r.split("\n")[0][:100] for r in old]
+    return "\n".join(out)
+
+
+def _snippets(text: str, replacements: list[str], around: int = 2, max_lines: int = 60) -> str:
+    """The edited regions of `text` as numbered lines, so the agent sees the result and the new line numbers
+    without re-reading the file (every read stays in its context and is paid for again as new context)."""
+    rows = text.split("\n")
+    keep: set[int] = set()
+    for rep in replacements:
+        at = text.find(rep) if rep.strip() else -1
+        if at < 0:
+            continue
+        first = text.count("\n", 0, at)
+        last = first + rep.rstrip("\n").count("\n")
+        keep.update(range(max(first - around, 0), min(last + around, len(rows) - 1) + 1))
+    out, prev = [], None
+    for i in sorted(keep)[:max_lines]:
+        if prev is not None and i > prev + 1:
+            out.append("  ...")
+        out.append(f"{i + 1:5} {rows[i]}")
+        prev = i
+    return "\n".join(out)

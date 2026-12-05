@@ -224,3 +224,28 @@ things kept the run from a full success:
 - The agent gets `edit_many(path, edits)`: several changes to one file in one call, all or nothing, followed by
   one check. The prompt prefers it.
 - The Agent SDK tool schema maps list arguments to arrays.
+
+## 13. The swarm cost more than Claude Code on yup (2026-12-05)
+
+**Evidence.** Run 12-05-yup2 succeeded: 26/26, 572/572 tests, $2.06, 1308 s. Claude Code: $1.56, 920 s. In every
+yup run, Haiku and the planning calls cost about $0.25. The rest is the Sonnet tail agent on the 3 hard files.
+The first pass took 29 steps, hit its $1.52 cap, and the re-plan round finished `object` for $0.25. Sonnet's bill
+in this run:
+- output, 97k tokens: about $0.97;
+- cache writes, about 336k tokens: about $0.84. Every token that enters the context is written once at $2.50/M,
+  the agent's own output included;
+- cache reads, 3.4M tokens: about $0.34. Re-reading the context is cheap.
+
+So the lever is what goes into the context, not how long it stays there. Clearing old tool results would save
+reads and cost a rewrite. The context mostly grew from repeats:
+- **re-reads:** about 25–29 `read_file` calls of up to 300 lines each, because an edit result never showed the new
+  lines;
+- **repeated problems:** every edit returned up to 30 problems in full, mostly the same ones as the last check.
+
+**Changes.**
+- Edit results show the edited regions with their new line numbers (±2 lines, 60 lines at most). The prompt says to
+  re-read only parts not yet seen.
+- `check()` shows a problem in full once. Later it is one short line under "still present", matched with line
+  numbers ignored.
+- `agent_steps.jsonl` records each step's tokens by kind (`out`, `write`, `read`, `uncached`). With the live
+  transcript (`live/__fixer__.jsonl`), the next run shows exactly what each step paid for.

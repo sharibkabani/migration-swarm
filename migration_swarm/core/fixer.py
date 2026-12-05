@@ -62,11 +62,15 @@ async def run_agent(ctx, *, name: str, system: str, task: str, tools: list, cap:
     def note(entry: dict) -> None:  # the live transcript: text, tool calls with arguments, tool results
         ctx.emit("agent_log", agent=agent_id, entry=_clip(entry))
 
-    def record(n: int, calls: str) -> None:  # durable per-step log: where the agent's time and money went
+    def record(n: int, calls: str, usage: Usage | None = None) -> None:  # durable per-step log: time, money, tokens
         made["n"] += 1
+        row = {"t": round(time.time(), 3), "agent": name, "role": model_role, "step": n,
+               "calls": calls, "spent_usd": round(ctx.meter.spent_usd - start, 5)}
+        if usage:  # which kind of token the step paid for: new context (cache write), re-read context, output
+            row.update(out=usage.output_tokens, write=usage.cache_write_5m + usage.cache_write_1h,
+                       read=usage.cache_read, uncached=usage.input_tokens)
         with step_log.open("a") as f:
-            f.write(json.dumps({"t": round(time.time(), 3), "agent": name, "role": model_role, "step": n,
-                                "calls": calls, "spent_usd": round(ctx.meter.spent_usd - start, 5)}) + "\n")
+            f.write(json.dumps(row) + "\n")
         ctx.emit("agent_progress", agent=agent_id, chars=n, tail=f"step {n}: {calls}")
 
     if on_plan:
@@ -138,9 +142,10 @@ async def _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start,
                         note({"type": "tool_result", "name": m.name, "text": m.text})
                     if isinstance(m, AIMessage) and m.usage_metadata:
                         steps += 1
-                        ctx.meter.settle(0.0, model, Usage.from_langchain(m.usage_metadata), key="__fixer__")
+                        usage = Usage.from_langchain(m.usage_metadata)
+                        ctx.meter.settle(0.0, model, usage, key="__fixer__")
                         runs.write_status(ctx)  # persist spend every step: a killed run still records it
-                        record(steps, ", ".join(c["name"] for c in m.tool_calls) or "done")
+                        record(steps, ", ".join(c["name"] for c in m.tool_calls) or "done", usage)
             if ctx.meter.spent_usd - start > cap:
                 why = "budget cap"
                 break
