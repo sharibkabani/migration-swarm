@@ -142,12 +142,13 @@ def tool_schema(fn) -> dict:
 
 
 async def plan_agent(model: str, effort: str, system: str, task: str, tools: list, *, max_turns: int,
-                     max_usd: float, on_step=None) -> tuple[int, Usage, str]:
+                     max_usd: float, on_step=None, on_event=None) -> tuple[int, Usage, str]:
     """A tool-using agent on the Claude plan: the pack's Python tools become in-process MCP tools.
     Returns (assistant turns, usage, stop reason). Raises PlanRateLimited when the plan's limit stops it."""
     import asyncio
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, RateLimitEvent, ResultError, ResultMessage,
-                                  ToolUseBlock, create_sdk_mcp_server, query, tool)
+                                  TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server,
+                                  query, tool)
 
     def sdk_tool(fn):
         schema = tool_schema(fn)
@@ -171,6 +172,18 @@ async def plan_agent(model: str, effort: str, system: str, task: str, tools: lis
     steps, rejected, result = 0, None, None
     try:
         async for m in query(prompt=task, options=opts):
+            if on_event and isinstance(m, AssistantMessage):
+                for b in m.content:
+                    if isinstance(b, TextBlock) and b.text.strip():
+                        on_event({"type": "text", "text": b.text})
+                    elif isinstance(b, ToolUseBlock):
+                        on_event({"type": "tool_call", "name": b.name.removeprefix("mcp__pack__"), "args": b.input})
+            elif on_event and isinstance(m, UserMessage) and isinstance(m.content, list):
+                for b in m.content:
+                    if isinstance(b, ToolResultBlock):
+                        body = b.content if isinstance(b.content, str) else " ".join(
+                            x.get("text", "") for x in (b.content or []) if isinstance(x, dict))
+                        on_event({"type": "tool_result", "name": "", "text": body})
             if isinstance(m, AssistantMessage):
                 steps += 1
                 if on_step:

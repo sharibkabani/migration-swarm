@@ -195,7 +195,7 @@ def test_on_the_plan_backend_the_agent_runs_through_the_agent_sdk(tmp_path, monk
         drafts[path] = content
         return "ok"
 
-    async def fake_plan_agent(model, effort, system, task, tools, *, max_turns, max_usd, on_step=None):
+    async def fake_plan_agent(model, effort, system, task, tools, *, max_turns, max_usd, on_step=None, on_event=None):
         assert effort == "low" and "guidance" in task and max_usd <= 1.5
         tools[0](path="a.ts", content="x")
         on_step(1, "write_file")
@@ -299,7 +299,7 @@ def test_plan_limit_pauses_the_agent_then_continues_or_stops_cleanly(tmp_path, m
 
     calls = []
 
-    async def limited_then_ok(model, effort, system, task, tools, *, max_turns, max_usd, on_step=None):
+    async def limited_then_ok(model, effort, system, task, tools, *, max_turns, max_usd, on_step=None, on_event=None):
         calls.append(1)
         if len(calls) == 1:
             raise plan_llm.PlanRateLimited(time.time(), "five_hour")

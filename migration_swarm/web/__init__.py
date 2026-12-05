@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from migration_swarm.core import runs
+from migration_swarm.core.events import live_name
 
 PAGE = Path(__file__).parent / "index.html"
 ROOT = Path(__file__).resolve().parents[2]
@@ -127,6 +128,28 @@ def unit_detail(d: Path, uid: str) -> dict | None:
                          "reasons": [r[:1500] for r in (h.get("reasons") or [])[:12]]} for h in u.get("history") or []]}
 
 
+def agent_live(d: Path, agent: str, after: int) -> dict:
+    """An agent's live transcript: a worker's reply so far (text) and a tool agent's steps since byte `after`."""
+    name = live_name(agent)  # sanitized: stays inside the run's live/ folder
+    live = d / "live"
+    txt = live / f"{name}.txt"
+    entries, offset = [], after
+    log = live / f"{name}.jsonl"
+    if log.exists():
+        with log.open("rb") as f:
+            f.seek(after)
+            for raw in f:
+                if not raw.endswith(b"\n"):
+                    break
+                offset += len(raw)
+                try:
+                    entries.append(json.loads(raw))
+                except ValueError:
+                    pass
+    text = txt.read_text(errors="replace") if txt.exists() else None
+    return {"agent": agent, "text": text[-60000:] if text else text, "entries": entries, "offset": offset}
+
+
 class Handler(BaseHTTPRequestHandler):
     extra: list[Path] = []
 
@@ -158,6 +181,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "unknown run"}, 404)
         if url.path == "/api/run":
             return self._json(run_state(d, int(q.get("after", 0) or 0)))
+        if url.path == "/api/agent":
+            return self._json(agent_live(d, q.get("agent", ""), int(q.get("after", 0) or 0)))
         if url.path == "/api/unit":
             detail = unit_detail(d, q.get("uid", ""))
             return self._json(detail if detail else {"error": "unknown unit"}, 200 if detail else 404)

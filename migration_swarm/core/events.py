@@ -19,13 +19,19 @@ the emitting thread, so they must be quick and thread-safe. Kinds used by the co
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from pathlib import Path
 from typing import Callable
 
 Listener = Callable[[dict], None]
-EPHEMERAL = {"agent_progress"}  # high-frequency; delivered to listeners, not written to events.jsonl
+EPHEMERAL = {"agent_progress", "agent_log"}  # high-frequency; delivered to listeners, not written to events.jsonl
+
+
+def live_name(agent: str) -> str:
+    """File name (no extension) of an agent's live transcript under live/: agent ids are unit paths or __name__."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", agent.replace("/", "__")).strip(".") or "agent"
 
 
 class EventBus:
@@ -36,6 +42,8 @@ class EventBus:
         # latest streaming line per running agent, for views in other processes (progress.json, <=2 writes/s)
         self._progress: dict[str, dict] = {}
         self._progress_written = 0.0
+        self._text_written: dict[str, float] = {}
+        self._latest_text: dict[str, str] = {}
 
     def subscribe(self, fn: Listener) -> None:
         self.listeners.append(fn)
@@ -48,6 +56,12 @@ class EventBus:
                     f.write(json.dumps(ev, default=str) + "\n")
             if self.path is not None and kind in ("agent_progress", "agent_done"):
                 self._track_progress(kind, ev)
+            if self.path is not None and kind == "agent_log":  # a tool agent's steps: text, tool calls, results
+                live = self.path.with_name("live")
+                live.mkdir(exist_ok=True)
+                entry = {"t": ev["t"], **ev.get("entry", {})}
+                with (live / f"{live_name(ev['agent'])}.jsonl").open("a") as f:
+                    f.write(json.dumps(entry, default=str) + "\n")
         for fn in list(self.listeners):
             try:
                 fn(ev)
@@ -58,11 +72,25 @@ class EventBus:
         agent = ev.get("agent")
         if kind == "agent_done":
             self._progress.pop(agent, None)
+            if self._latest_text.get(agent) is not None:  # the final reply, even if the last throttled write was skipped
+                self._write_text(agent, self._latest_text.pop(agent))
         else:
+            if ev.get("text") is not None:
+                self._latest_text[agent] = ev["text"]
             self._progress[agent] = {"t": ev["t"], "chars": ev.get("chars"), "tail": ev.get("tail")}
+            if ev.get("text") is not None and ev["t"] - self._text_written.get(agent, 0) >= 0.5:
+                self._text_written[agent] = ev["t"]  # a worker's reply so far (live/<agent>.txt)
+                self._write_text(agent, ev["text"])
         if kind == "agent_done" or ev["t"] - self._progress_written >= 0.5:
             self._progress_written = ev["t"]
             out = self.path.with_name("progress.json")
             tmp = out.with_suffix(".tmp")
             tmp.write_text(json.dumps(self._progress))
             tmp.replace(out)  # atomic: readers never see a half-written file
+
+    def _write_text(self, agent: str, text: str) -> None:
+        live = self.path.with_name("live")
+        live.mkdir(exist_ok=True)
+        tmp = live / f"{live_name(agent)}.txt.tmp"
+        tmp.write_text(text)
+        tmp.replace(live / f"{live_name(agent)}.txt")

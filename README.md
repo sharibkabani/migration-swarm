@@ -171,8 +171,9 @@ migration-swarm web <run-id>   # open a specific run
 ```
 
 A live view of every run (CLI, eval or MCP): the pipeline's progress, files by status, spend, the agents working
-right now with their latest output, the lead's brief, an activity feed, and each file's full attempt history. It
-binds to 127.0.0.1 only and is read-only.
+right now with their latest output, the lead's brief, an activity feed, and each file's full attempt history.
+Click an agent (running or recently finished) to watch its live transcript: a worker's reply as it streams, or a
+tool agent's steps (its text, each tool call with arguments, each result). It binds to 127.0.0.1 only and is read-only.
 
 ### From Claude Code (plugin: MCP server + skill)
 

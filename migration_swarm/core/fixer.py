@@ -21,7 +21,7 @@ import threading
 import traceback
 
 from langchain.agents import create_agent
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 
 from migration_swarm.core import plan_llm, providers, runs
@@ -59,6 +59,9 @@ async def run_agent(ctx, *, name: str, system: str, task: str, tools: list, cap:
     step_log = ctx.run_dir / "agent_steps.jsonl"
     made = {"n": 0}
 
+    def note(entry: dict) -> None:  # the live transcript: text, tool calls with arguments, tool results
+        ctx.emit("agent_log", agent=agent_id, entry=_clip(entry))
+
     def record(n: int, calls: str) -> None:  # durable per-step log: where the agent's time and money went
         made["n"] += 1
         with step_log.open("a") as f:
@@ -72,7 +75,8 @@ async def run_agent(ctx, *, name: str, system: str, task: str, tools: list, cap:
             try:
                 n, usage, status = await plan_llm.plan_agent(
                     model, fx.get("effort", "low"), system, task, tools, max_turns=int(fx.get("max_steps", 60)),
-                    max_usd=max(cap - (ctx.meter.spent_usd - start), 0.05), on_step=lambda i, c: record(steps + i, c))
+                    max_usd=max(cap - (ctx.meter.spent_usd - start), 0.05), on_step=lambda i, c: record(steps + i, c),
+                    on_event=note)
                 steps += n
                 ctx.meter.settle(0.0, model, usage, key=agent_id)
                 runs.write_status(ctx)
@@ -85,7 +89,7 @@ async def run_agent(ctx, *, name: str, system: str, task: str, tools: list, cap:
                 (ctx.run_dir / f"{name}_error.txt").write_text(traceback.format_exc())
                 break
     else:
-        why = await _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start, record)
+        why = await _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start, record, note)
         steps = made["n"]
     spent = ctx.meter.spent_usd - start
     ctx.log(f"{name}: {model_role} agent stopped ({why}) after {steps} model calls, ${spent:.2f}")
@@ -112,7 +116,7 @@ async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], unit
     return _judge(ctx, pack, setup, unit_files, residue, accepted, collect, keep)
 
 
-async def _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start, record) -> str:
+async def _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start, record, note=lambda e: None) -> str:
     """The agent loop for API backends (any LangChain provider)."""
     middleware = []
     if providers.supports_cache_control(model):  # the conversation grows every turn; cache it
@@ -125,6 +129,13 @@ async def _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start,
                                           config={"recursion_limit": 2 * int(fx.get("max_steps", 60)) + 1}):
             for val in update.values():
                 for m in (val or {}).get("messages", []) if isinstance(val, dict) else []:
+                    if isinstance(m, AIMessage):
+                        if m.text.strip():
+                            note({"type": "text", "text": m.text})
+                        for call in m.tool_calls:
+                            note({"type": "tool_call", "name": call["name"], "args": call["args"]})
+                    elif isinstance(m, ToolMessage):
+                        note({"type": "tool_result", "name": m.name, "text": m.text})
                     if isinstance(m, AIMessage) and m.usage_metadata:
                         steps += 1
                         ctx.meter.settle(0.0, model, Usage.from_langchain(m.usage_metadata), key="__fixer__")
@@ -180,6 +191,19 @@ def _judge(ctx, pack, setup, unit_files, residue, accepted, collect, keep=frozen
     ctx.log(f"fixer: rolling back its changes to accepted units {bad[:5]}; judging the residue alone")
     only = {u: c for u, c in candidates.items() if u in residue and u not in keep}
     return _with_files(pack.judge(ctx, setup, unit_files, only, accepted, 99), only) if only else {}
+
+
+def _clip(entry: dict, limit: int = 4000) -> dict:
+    """Keep transcript entries readable and bounded: long strings (file contents, test output) are cut."""
+    def cut(v):
+        if isinstance(v, str):
+            return v if len(v) <= limit else v[:limit] + f"\n… ({len(v) - limit} more characters)"
+        if isinstance(v, list):
+            return [cut(x) for x in v[:50]]
+        if isinstance(v, dict):
+            return {k: cut(x) for k, x in v.items()}
+        return v
+    return cut(entry)
 
 
 def _with_files(verdicts: dict, candidates: dict) -> dict:

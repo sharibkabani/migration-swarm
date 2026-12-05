@@ -116,7 +116,7 @@ class LLM:
 
     def _progress(self, key: str, text: str) -> None:
         tail = next((ln.strip() for ln in reversed(text.splitlines()) if ln.strip()), "")
-        self.emit("agent_progress", agent=key, chars=len(text), tail=tail[:160])
+        self.emit("agent_progress", agent=key, chars=len(text), tail=tail[:160], text=text)
 
     def note_plan_limit(self, e: "plan_llm.PlanRateLimited") -> None:
         """A plan usage limit was hit: pause every plan call until it resets (shared by all callers).

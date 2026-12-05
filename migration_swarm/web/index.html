@@ -88,6 +88,18 @@ td.why { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .att .h { display: flex; gap: 8px; align-items: center; font-weight: 600; font-size: 12.5px; }
 .att pre { margin: 8px 0 0; font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; color: var(--muted); max-height: 220px; overflow: auto; }
 .final { margin-top: 14px; }
+.agent.click { cursor: pointer; } .agent.click:hover { border-color: var(--accent); }
+.agent.done { opacity: .75; }
+.sec { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--faint); margin: 12px 0 6px; font-weight: 600; }
+.tl { margin-top: 12px; }
+.st { border-left: 2px solid var(--line); padding: 2px 0 10px 12px; margin-left: 4px; position: relative; }
+.st::before { content: ""; position: absolute; left: -6px; top: 6px; width: 10px; height: 10px; border-radius: 50%; background: var(--panel); border: 2px solid var(--line); }
+.st.call::before { border-color: var(--accent); } .st.res::before { border-color: var(--ok); } .st.txt::before { border-color: var(--faint); }
+.st .lbl { font-size: 12px; font-weight: 600; } .st .lbl .mono { font-weight: 500; color: var(--muted); }
+.st pre { margin: 5px 0 0; font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; color: var(--muted); max-height: 260px; overflow: auto; background: var(--idle-bg); border-radius: 8px; padding: 8px 10px; }
+.st details summary { cursor: pointer; font-size: 11.5px; color: var(--faint); margin-top: 4px; }
+.live { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; background: var(--idle-bg); border-radius: 10px; padding: 12px; margin-top: 12px; max-height: calc(100vh - 170px); overflow: auto; }
+.blink { display: inline-block; width: 7px; height: 13px; background: var(--accent); vertical-align: text-bottom; animation: pulse 1s infinite; }
 @media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 760px) { .app { grid-template-columns: 1fr; } aside { position: static; height: auto; } main { padding: 16px; } }
 </style>
@@ -216,28 +228,33 @@ function card(k, v, small, segs, legend) {
   return c;
 }
 
-function activeAgents() {
-  const live = new Map();
+function agentRuns() {
+  const live = new Map(), done = [];
   for (const e of events) {
     if (e.kind === "agent_start") live.set(e.agent, e);
-    else if (e.kind === "agent_done") live.delete(e.agent);
+    else if (e.kind === "agent_done" && live.has(e.agent)) { done.push({...live.get(e.agent), end: e}); live.delete(e.agent); }
   }
-  if (!running(S.status)) return [];
-  return [...live.values()];
+  return {live: running(S.status) ? [...live.values()] : [], done: done.slice(-6).reverse()};
+}
+
+function agentCard(a, finished) {
+  const now = Date.now() / 1000, prog = S.progress || {};
+  const box = el("div", "agent click" + (finished ? " done" : "")), t = el("div", "t");
+  t.append(el("span", "mono", a.unit || a.agent), el("span", "chip s-" + (a.role || "worker"), a.role || "worker"));
+  const took = finished ? dur(a.end.t - a.t) : dur(now - a.t);
+  const outcome = finished ? (a.end.error ? ` · ${a.end.error}` : " · finished") : "";
+  box.append(t, el("div", "m", `${short(a.model)} · attempt ${(a.attempt || 0) + 1}${a.degraded ? " · degraded" : ""} · ${took}${outcome}`));
+  const pr = prog[a.agent]; if (!finished && pr && pr.tail) box.append(el("div", "tail", pr.tail));
+  box.onclick = () => openAgent(a, finished);
+  return box;
 }
 
 function agentsPanel() {
-  const p = el("div", "panel"), list = activeAgents();
-  const h = el("h2", null, "Agents working now"); h.append(el("span", "n", `${list.length}`)); p.append(h);
-  if (!list.length) p.append(el("div", "empty", running(S.status) ? "Waiting for the judge or between steps." : "No agents running."));
-  const now = Date.now() / 1000, prog = S.progress || {};
-  for (const a of list) {
-    const box = el("div", "agent"), t = el("div", "t");
-    t.append(el("span", "mono", a.unit || a.agent), el("span", "chip s-" + (a.role || "worker"), a.role || "worker"));
-    box.append(t, el("div", "m", `${short(a.model)} · attempt ${(a.attempt || 0) + 1}${a.degraded ? " · degraded" : ""} · ${dur(now - a.t)}`));
-    const pr = prog[a.agent]; if (pr && pr.tail) box.append(el("div", "tail", pr.tail));
-    p.append(box);
-  }
+  const p = el("div", "panel"), {live, done} = agentRuns();
+  const h = el("h2", null, "Agents working now"); h.append(el("span", "n", `${live.length}`)); p.append(h);
+  if (!live.length) p.append(el("div", "empty", running(S.status) ? "Waiting for the judge or between steps." : "No agents running."));
+  live.forEach(a => p.append(agentCard(a, false)));
+  if (done.length) { p.append(el("div", "sec", "Recently finished")); done.forEach(a => p.append(agentCard(a, true))); }
   return p;
 }
 
@@ -314,6 +331,7 @@ function finalPanel(r) {
 }
 
 async function openUnit(uid) {
+  watching = null;
   const d = await (await fetch(`/api/unit?key=${encodeURIComponent(key)}&uid=${encodeURIComponent(uid)}`)).json();
   const body = document.getElementById("drawerBody"); body.replaceChildren();
   body.append(el("h3", null, uid));
@@ -330,10 +348,70 @@ async function openUnit(uid) {
   });
   document.getElementById("drawer").classList.add("open");
 }
-function closeDrawer() { document.getElementById("drawer").classList.remove("open"); }
+let watching = null;   // {agent, info, finished, offset, entries, text}
+
+function openAgent(a, finished) {
+  watching = {agent: a.agent, info: a, finished, offset: 0, entries: [], text: null};
+  pollAgent(); document.getElementById("drawer").classList.add("open");
+}
+
+async function pollAgent() {
+  if (!watching || !key) return;
+  const w = watching;
+  let d; try { d = await (await fetch(`/api/agent?key=${encodeURIComponent(key)}&agent=${encodeURIComponent(w.agent)}&after=${w.offset}`)).json(); } catch { return; }
+  if (w !== watching) return;
+  w.entries = w.entries.concat(d.entries || []); w.offset = d.offset; w.text = d.text;
+  if (!w.finished && !agentRuns().live.some(x => x.agent === w.agent)) w.finished = true;
+  drawAgent();
+}
+
+function summarizeCall(e) {
+  const a = e.args || {};
+  if (e.name === "edit_many") return `${a.path || ""} · ${(a.edits || []).length} edits`;
+  if (e.name === "edit_file") return `${a.path || ""} · 1 edit`;
+  if (e.name === "write_file") return `${a.path || ""} · whole file`;
+  if (e.name === "read_file") return `${a.path || ""}${a.start ? ` lines ${a.start}–${a.end || "end"}` : ""}`;
+  return Object.keys(a).length ? JSON.stringify(a).slice(0, 120) : "";
+}
+
+function drawAgent() {
+  const w = watching, body = document.getElementById("drawerBody");
+  const scroller = document.getElementById("drawer");
+  const pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+  body.replaceChildren();
+  const a = w.info;
+  body.append(el("h3", null, a.unit || a.agent));
+  const sub = el("div", "sub");
+  sub.append(el("span", "chip s-" + (a.role || "worker"), a.role || "worker"),
+             document.createTextNode(` ${short(a.model)} · attempt ${(a.attempt || 0) + 1} · ${w.finished ? "finished" : "running"}`));
+  body.append(sub);
+  if (w.entries.length) {
+    const tl = el("div", "tl");
+    for (const e of w.entries) {
+      if (e.type === "text") { const st = el("div", "st txt"); st.append(el("div", "lbl", "model"), el("pre", null, e.text)); tl.append(st); }
+      else if (e.type === "tool_call") {
+        const st = el("div", "st call"), lbl = el("div", "lbl", `→ ${e.name} `); lbl.append(el("span", "mono", summarizeCall(e)));
+        const det = el("details"); det.append(el("summary", null, "arguments"), el("pre", null, JSON.stringify(e.args, null, 2)));
+        st.append(lbl, det); tl.append(st);
+      } else if (e.type === "tool_result") {
+        const st = el("div", "st res"), txt = e.text || "";
+        const ok = /all static checks pass|tests pass|^written$|^edited$|no problems/.test(txt) && !/REGRESSED|refused|TS\d{4}/.test(txt);
+        st.append(el("div", "lbl", ok ? "← ok" : "← result"), el("pre", null, txt)); tl.append(st);
+      }
+    }
+    body.append(tl);
+  } else if (w.text) {
+    const live = el("div", "live", w.text); if (!w.finished) live.append(el("span", "blink"));
+    body.append(live);
+    requestAnimationFrame(() => { if (pinned || !w.finished) live.scrollTop = live.scrollHeight; });
+  } else body.append(el("div", "empty", w.finished ? "No transcript was recorded for this agent (runs from before live transcripts)." : "Waiting for the first output…"));
+  if (pinned) scroller.scrollTop = scroller.scrollHeight;
+}
+
+function closeDrawer() { watching = null; document.getElementById("drawer").classList.remove("open"); }
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
 
-loadRuns(); setInterval(tick, 1000); setInterval(loadRuns, 5000); if (key) tick();
+loadRuns(); setInterval(tick, 1000); setInterval(pollAgent, 1000); setInterval(loadRuns, 5000); if (key) tick();
 </script>
 </body>
 </html>

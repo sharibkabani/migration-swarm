@@ -71,3 +71,34 @@ def test_event_bus_keeps_live_agent_progress_for_other_processes(tmp_path):
     time.sleep(0.01)
     bus.emit("agent_done", agent="src/a.js", unit="src/a.js")
     assert json.loads((tmp_path / "progress.json").read_text()) == {}   # finished agents disappear
+
+
+def test_live_transcripts_for_workers_and_tool_agents(tmp_path):
+    bus = EventBus(tmp_path / "events.jsonl")
+    bus.emit("agent_progress", agent="src/a.js", chars=5, tail="x", text="first")
+    bus.emit("agent_progress", agent="src/a.js", chars=11, tail="x", text="first chunk")   # throttled: not yet written
+    bus.emit("agent_done", agent="src/a.js")                                                 # ... but flushed at the end
+    assert (tmp_path / "live" / "src__a.js.txt").read_text() == "first chunk"
+    bus.emit("agent_log", agent="__fixer__", entry={"type": "tool_call", "name": "edit_many", "args": {"path": "a.ts"}})
+    bus.emit("agent_log", agent="__fixer__", entry={"type": "tool_result", "name": "edit_many", "text": "ok"})
+    events = (tmp_path / "events.jsonl").read_text() if (tmp_path / "events.jsonl").exists() else ""
+    assert "agent_log" not in events and "first chunk" not in events                     # kept out of events.jsonl
+
+    d = tmp_path
+    (d / "run.json").write_text(json.dumps({"run_id": "r"}))
+    srv = web.make_server(port=0, extra=[d])
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        key = next(r["key"] for r in json.loads(_get(port, "/api/runs")[1]) if r["run_id"] == "r")
+        worker = json.loads(_get(port, f"/api/agent?key={key}&agent=src/a.js")[1])
+        assert worker["text"] == "first chunk"
+        tool = json.loads(_get(port, f"/api/agent?key={key}&agent=__fixer__&after=0")[1])
+        assert [e["type"] for e in tool["entries"]] == ["tool_call", "tool_result"] and tool["entries"][0]["args"] == {"path": "a.ts"}
+        again = json.loads(_get(port, f"/api/agent?key={key}&agent=__fixer__&after={tool['offset']}")[1])
+        assert again["entries"] == []                                                        # incremental
+        sneaky = json.loads(_get(port, f"/api/agent?key={key}&agent=../../../etc/passwd")[1])
+        assert sneaky["text"] is None and sneaky["entries"] == []                            # stays inside live/
+    finally:
+        srv.shutdown()
+        srv.server_close()
