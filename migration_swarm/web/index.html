@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>migration-swarm</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --line: #e4e7ec; --text: #16191f; --muted: #667085; --faint: #98a2b3;
+  --accent: #5b5bd6; --ok: #12805c; --ok-bg: #e6f6ef; --warn: #b54708; --warn-bg: #fff4e5; --bad: #c0362c; --bad-bg: #fdecea;
+  --info: #175cd3; --info-bg: #eaf2ff; --idle: #98a2b3; --idle-bg: #f2f4f7; --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --shadow: 0 1px 2px rgba(16,24,40,.05);
+}
+@media (prefers-color-scheme: dark) { :root {
+  --bg: #0d0f14; --panel: #151821; --line: #262b36; --text: #e6e8ee; --muted: #98a2b3; --faint: #667085;
+  --accent: #8b8bf0; --ok: #47cd89; --ok-bg: #0f2a1f; --warn: #fdb022; --warn-bg: #2b2111; --bad: #f97066; --bad-bg: #2d1514;
+  --info: #84adff; --info-bg: #13203a; --idle: #667085; --idle-bg: #1d212b; --shadow: none;
+} }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+.app { display: grid; grid-template-columns: 290px 1fr; min-height: 100vh; }
+aside { border-right: 1px solid var(--line); background: var(--panel); padding: 18px 12px; position: sticky; top: 0; height: 100vh; overflow: auto; }
+.brand { font-weight: 650; font-size: 15px; padding: 0 8px 14px; letter-spacing: -.01em; }
+.brand span { color: var(--accent); }
+.runitem { padding: 9px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 2px; }
+.runitem:hover { background: var(--idle-bg); }
+.runitem.sel { background: var(--info-bg); }
+.runitem .r1 { display: flex; justify-content: space-between; gap: 8px; font-weight: 550; }
+.runitem .r2 { color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; margin-top: 2px; }
+main { padding: 22px 28px 60px; min-width: 0; }
+.head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+h1 { font-size: 22px; margin: 0; letter-spacing: -.02em; }
+.sub { color: var(--muted); margin-top: 4px; font-size: 13px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+.pill.run { background: var(--info-bg); color: var(--info); } .pill.done { background: var(--ok-bg); color: var(--ok); }
+.pill.stop { background: var(--warn-bg); color: var(--warn); } .pill.fail { background: var(--bad-bg); color: var(--bad); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.pill.run .dot { animation: pulse 1.2s infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+.steps { display: flex; gap: 6px; margin: 20px 0 18px; flex-wrap: wrap; }
+.step { flex: 1 1 0; min-width: 74px; padding: 8px 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; color: var(--faint); box-shadow: var(--shadow); }
+.step b { display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 2px; }
+.step.done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
+.step.active { color: var(--info); border-color: var(--info); background: var(--info-bg); }
+.step.skip { opacity: .45; }
+.cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+.card, .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow); min-width: 0; }
+.card .k { color: var(--muted); font-size: 12px; } .card .v { font-size: 24px; font-weight: 650; letter-spacing: -.02em; margin: 2px 0 8px; }
+.card .v small { font-size: 13px; color: var(--muted); font-weight: 500; }
+.bar { height: 6px; border-radius: 99px; background: var(--idle-bg); overflow: hidden; display: flex; }
+.bar i { display: block; height: 100%; }
+.legend { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--muted); margin-top: 7px; }
+.legend span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin-right: 4px; background: var(--c); }
+.grid2 { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 14px; }
+.panel h2 { font-size: 13px; margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; }
+.panel h2 .n { color: var(--muted); font-weight: 500; }
+.agent { border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; margin-bottom: 8px; }
+.agent .t { display: flex; justify-content: space-between; gap: 8px; font-weight: 550; }
+.agent .m { color: var(--muted); font-size: 12px; }
+.agent .tail { font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin-top: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.s-accepted { background: var(--ok-bg); color: var(--ok); } .s-degraded { background: var(--warn-bg); color: var(--warn); }
+.s-failed { background: var(--bad-bg); color: var(--bad); } .s-pending { background: var(--idle-bg); color: var(--idle); }
+.s-worker { background: var(--idle-bg); color: var(--muted); } .s-escalation, .s-steward { background: var(--info-bg); color: var(--info); }
+.tools { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.tools button { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 7px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.tools button.on { background: var(--text); color: var(--panel); border-color: var(--text); }
+.tools input { margin-left: auto; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 7px; padding: 5px 10px; font: inherit; font-size: 12px; width: 190px; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+th { text-align: left; font-size: 11px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; overflow: hidden; text-overflow: ellipsis; }
+tr.row { cursor: pointer; } tr.row:hover td { background: var(--idle-bg); }
+td.file { font-family: var(--mono); font-size: 12.5px; white-space: nowrap; }
+td.why { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.feed { max-height: 520px; overflow: auto; font-size: 12.5px; }
+.ev { display: grid; grid-template-columns: 58px 16px 1fr; gap: 6px; padding: 5px 0; border-bottom: 1px dashed var(--line); }
+.ev .tm { color: var(--faint); font-family: var(--mono); font-size: 11px; padding-top: 1px; }
+.ev .ic { font-weight: 700; } .ev .ic.ok { color: var(--ok); } .ev .ic.bad { color: var(--bad); } .ev .ic.warn { color: var(--warn); } .ev .ic.info { color: var(--info); }
+.ev .tx { min-width: 0; overflow-wrap: anywhere; } .ev .tx .r { color: var(--muted); font-family: var(--mono); font-size: 11.5px; display: block; }
+.mono { font-family: var(--mono); }
+.brief { font-size: 12.5px; color: var(--muted); white-space: pre-wrap; max-height: 160px; overflow: auto; margin-top: 8px; }
+.empty { color: var(--faint); font-size: 13px; padding: 10px 0; }
+.drawer { position: fixed; top: 0; right: 0; width: min(640px, 100vw); height: 100vh; background: var(--panel); border-left: 1px solid var(--line); box-shadow: -12px 0 40px rgba(0,0,0,.15); padding: 20px 22px; overflow: auto; transform: translateX(100%); transition: transform .18s ease; z-index: 10; }
+.drawer.open { transform: none; }
+.drawer h3 { margin: 0 0 4px; font-family: var(--mono); font-size: 14px; }
+.drawer .x { position: absolute; top: 14px; right: 16px; border: 0; background: none; color: var(--muted); font-size: 22px; cursor: pointer; }
+.att { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
+.att .h { display: flex; gap: 8px; align-items: center; font-weight: 600; font-size: 12.5px; }
+.att pre { margin: 8px 0 0; font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; color: var(--muted); max-height: 220px; overflow: auto; }
+.final { margin-top: 14px; }
+@media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 760px) { .app { grid-template-columns: 1fr; } aside { position: static; height: auto; } main { padding: 16px; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside><div class="brand">migration<span>-swarm</span></div><div id="runs"></div></aside>
+  <main id="main"><div class="empty">Pick a run on the left.</div></main>
+</div>
+<div class="drawer" id="drawer"><button class="x" onclick="closeDrawer()">×</button><div id="drawerBody"></div></div>
+<script>
+const PHASES = [["analyze","Analyze"],["plan","Plan"],["config","Config"],["setup","Setup"],["contract","Contract"],
+  ["triage","Triage"],["lead","Lead"],["migrate","Workers"],["fixer","Tail agent"],["replan","Replan"],["finalize","Finalize"],["done","Done"]];
+const ORDER = {failed: 0, pending: 1, degraded: 2, accepted: 3};
+let runs = [], key = location.hash.slice(1) || null, S = null, events = [], offset = 0, filter = "all", search = "";
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function money(x) { return x == null ? "–" : "$" + Number(x).toFixed(2); }
+function dur(s) { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60), h = Math.floor(m / 60); return h ? `${h}h ${m % 60}m` : m ? `${m}m ${s % 60}s` : `${s}s`; }
+function clock(t) { return new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}); }
+const AGENT = {"agent:escalation": "tail agent", "agent:worker": "cheap agent", "agent:lead": "lead agent",
+               "agent:polish": "polish agent", "deterministic": "compiler", "collateral": "reopened"};
+function short(m) { return AGENT[m] || (m || "").replace(/^.*:/, "").replace("claude-", "").replace(/-(\d)-(\d)$/, " $1.$2"); }
+function running(st) { return st && st.phase && !["done", "declined", "setup_failed"].includes(st.phase); }
+
+async function loadRuns() {
+  try { runs = await (await fetch("/api/runs")).json(); } catch { return; }
+  const box = document.getElementById("runs"); box.replaceChildren();
+  if (!runs.length) box.append(el("div", "empty", "No runs found yet."));
+  for (const r of runs) {
+    const it = el("div", "runitem" + (r.key === key ? " sel" : ""));
+    const r1 = el("div", "r1"); r1.append(el("span", null, r.repo), statusPill(r.phase, r.stop_reason, true, r.complete));
+    const r2 = el("div", "r2"); r2.append(el("span", null, `${r.label} · ${r.run_id}`), el("span", null, money(r.spent_usd)));
+    it.append(r1, r2); it.onclick = () => select(r.key); box.append(it);
+  }
+  if (!key && runs.length) select(runs[0].key);
+}
+
+function statusPill(phase, stop, small, complete) {
+  const p = el("span", "pill");
+  let label = phase || "starting", cls = "run";
+  if (phase === "done") {
+    if (stop) { cls = "stop"; label = `stopped · ${stop}`; }
+    else if (complete === false) { cls = "stop"; label = "incomplete"; }
+    else { cls = "done"; label = "complete"; }
+  }
+  else if (phase === "setup_failed") { cls = "fail"; label = "setup failed"; }
+  else if (phase === "declined") { cls = "stop"; label = "declined"; }
+  p.classList.add(cls); p.append(el("span", "dot"), document.createTextNode(small ? label.split(" ·")[0] : label));
+  return p;
+}
+
+function select(k) { key = k; location.hash = k; S = null; events = []; offset = 0; loadRuns(); tick(); }
+
+async function tick() {
+  if (!key) return;
+  const k = key;
+  let d; try { d = await (await fetch(`/api/run?key=${encodeURIComponent(k)}&after=${offset}`)).json(); } catch { return; }
+  if (k !== key || d.error) return;
+  events = events.concat(d.events).slice(-3000); offset = d.offset; S = d; render();
+}
+
+function seenPhases() { const s = new Set(events.filter(e => e.kind === "phase").map(e => e.phase)); return s; }
+
+function render() {
+  // keep what the reader is doing across the 1 s redraw: typing in the filter, the feed's scroll position
+  const typing = document.activeElement && document.activeElement.matches(".tools input");
+  const feed = document.querySelector(".feed"), feedTop = feed ? feed.scrollTop : 0;
+  draw();
+  if (typing) { const n = document.querySelector(".tools input"); n.focus(); n.setSelectionRange(search.length, search.length); }
+  const f2 = document.querySelector(".feed"); if (f2) f2.scrollTop = feedTop;
+}
+
+function draw() {
+  const m = document.getElementById("main"), st = S.status || {}, run = S.run || {}, cost = st.cost || {};
+  const units = S.units || {}, ids = Object.keys(units);
+  const counts = {accepted: 0, degraded: 0, failed: 0, pending: 0};
+  ids.forEach(u => counts[units[u].status] = (counts[units[u].status] || 0) + 1);
+  const t0 = events.length ? events[0].t : null, tl = events.length ? events[events.length - 1].t : null;
+  const elapsed = t0 ? ((running(st) ? Date.now() / 1000 : tl) - t0) : 0;
+  m.replaceChildren();
+
+  const head = el("div", "head"), left = el("div");
+  left.append(el("h1", null, (run.source_repo || "").split("/").pop() || run.run_id || "run"));
+  left.append(el("div", "sub", `${run.migration || ""} · ${run.run_id || ""} · ${(st.cost && st.cost.calls) || 0} model calls`));
+  const right = el("div"); right.append(statusPill(st.phase, st.stop_reason, false, S.report ? S.report.complete : null));
+  head.append(left, right); m.append(head);
+
+  const seen = seenPhases(), cur = st.phase === "done" ? "done" : st.phase, steps = el("div", "steps");
+  const curIdx = PHASES.findIndex(p => p[0] === cur);
+  PHASES.forEach(([id, name], i) => {
+    const s = el("div", "step"); s.append(el("b", null, name));
+    let state = "upcoming";
+    if (id === cur && cur !== "done") state = "active";
+    else if (seen.has(id) || (cur === "done" && id === "done")) state = "done";
+    else if (curIdx > i || cur === "done") state = "skip";
+    s.classList.add(state); s.append(document.createTextNode(state === "active" ? "running" : state === "done" ? "✓" : state === "skip" ? "skipped" : ""));
+    steps.append(s);
+  });
+  m.append(steps);
+
+  const cards = el("div", "cards"), total = ids.length || 1;
+  const converted = counts.accepted + counts.degraded;
+  cards.append(card("Files converted", `${converted}`, `/ ${ids.length}`, [
+    ["var(--ok)", counts.accepted / total], ["var(--warn)", counts.degraded / total], ["var(--bad)", counts.failed / total]],
+    [["var(--ok)", `${counts.accepted} accepted`], ["var(--warn)", `${counts.degraded} degraded`], ["var(--bad)", `${counts.failed} failed`], ["var(--idle)", `${counts.pending} pending`]]));
+  const budget = cost.budget_usd || 0, spent = cost.spent_usd || 0;
+  cards.append(card("Spend", money(spent), budget ? `of ${money(budget)}` : "", [["var(--accent)", budget ? Math.min(spent / budget, 1) : 0]], []));
+  const bm = cost.by_model || {}, mods = Object.keys(bm);
+  cards.append(card("Model calls", `${cost.calls || 0}`, "", [], mods.map((k, i) => [i ? "var(--info)" : "var(--idle)", `${short(k)} ${bm[k].calls} · ${money(bm[k].usd)}`])));
+  cards.append(card("Elapsed", t0 ? dur(elapsed) : "–", "", [], [["var(--idle)", t0 ? `started ${clock(t0)}` : "not started"]]));
+  m.append(cards);
+
+  const g = el("div", "grid2"), col1 = el("div"), col2 = el("div");
+  col1.append(agentsPanel(), filesPanel(units, counts));
+  col2.append(briefPanel(), feedPanel());
+  if (S.report) col2.append(finalPanel(S.report));
+  g.append(col1, col2); m.append(g);
+}
+
+function card(k, v, small, segs, legend) {
+  const c = el("div", "card"); c.append(el("div", "k", k));
+  const val = el("div", "v", v); if (small) { val.append(" "); val.append(el("small", null, small)); } c.append(val);
+  if (segs.length) { const b = el("div", "bar"); segs.forEach(([col, f]) => { const i = el("i"); i.style.background = col; i.style.width = (f * 100) + "%"; b.append(i); }); c.append(b); }
+  if (legend.length) { const lg = el("div", "legend"); legend.forEach(([col, t]) => { const s = el("span", null, t); s.style.setProperty("--c", col); lg.append(s); }); c.append(lg); }
+  return c;
+}
+
+function activeAgents() {
+  const live = new Map();
+  for (const e of events) {
+    if (e.kind === "agent_start") live.set(e.agent, e);
+    else if (e.kind === "agent_done") live.delete(e.agent);
+  }
+  if (!running(S.status)) return [];
+  return [...live.values()];
+}
+
+function agentsPanel() {
+  const p = el("div", "panel"), list = activeAgents();
+  const h = el("h2", null, "Agents working now"); h.append(el("span", "n", `${list.length}`)); p.append(h);
+  if (!list.length) p.append(el("div", "empty", running(S.status) ? "Waiting for the judge or between steps." : "No agents running."));
+  const now = Date.now() / 1000, prog = S.progress || {};
+  for (const a of list) {
+    const box = el("div", "agent"), t = el("div", "t");
+    t.append(el("span", "mono", a.unit || a.agent), el("span", "chip s-" + (a.role || "worker"), a.role || "worker"));
+    box.append(t, el("div", "m", `${short(a.model)} · attempt ${(a.attempt || 0) + 1}${a.degraded ? " · degraded" : ""} · ${dur(now - a.t)}`));
+    const pr = prog[a.agent]; if (pr && pr.tail) box.append(el("div", "tail", pr.tail));
+    p.append(box);
+  }
+  return p;
+}
+
+function filesPanel(units, counts) {
+  const p = el("div", "panel"); p.style.marginTop = "14px";
+  const h = el("h2", null, "Files"); h.append(el("span", "n", `${Object.keys(units).length}`)); p.append(h);
+  const tools = el("div", "tools");
+  for (const f of ["all", "failed", "pending", "degraded", "accepted"]) {
+    const b = el("button", filter === f ? "on" : "", f === "all" ? "All" : `${f[0].toUpperCase() + f.slice(1)} ${counts[f] || 0}`);
+    b.onclick = () => { filter = f; render(); }; tools.append(b);
+  }
+  const inp = el("input"); inp.placeholder = "Filter files…"; inp.value = search;
+  inp.oninput = () => { search = inp.value; render(); };
+  tools.append(inp); p.append(tools);
+  const tb = el("table"), hr = el("tr");
+  [["File", "38%"], ["Status", "13%"], ["Tries", "8%"], ["Model", "13%"], ["Last issue", "28%"]].forEach(([t, w]) => { const th = el("th", null, t); th.style.width = w; hr.append(th); });
+  tb.append(hr);
+  const rows = Object.entries(units).filter(([u, v]) => (filter === "all" || v.status === filter) && (!search || u.includes(search)))
+    .sort((a, b) => (ORDER[a[1].status] ?? 9) - (ORDER[b[1].status] ?? 9) || a[0].localeCompare(b[0]));
+  for (const [u, v] of rows) {
+    const tr = el("tr", "row"); tr.onclick = () => openUnit(u);
+    const st = el("td"); st.append(el("span", "chip s-" + v.status, v.status));
+    tr.append(el("td", "file", u), st, el("td", null, `${v.attempts}${v.reopened ? ` ↻${v.reopened}` : ""}`),
+              el("td", null, short(v.model)), el("td", "why", v.status === "accepted" ? "" : (v.last_reason || "")));
+    tb.append(tr);
+  }
+  p.append(rows.length ? tb : el("div", "empty", "No files match."));
+  return p;
+}
+
+function briefPanel() {
+  const p = el("div", "panel"), b = S.brief;
+  p.append(el("h2", null, "Lead engineer's brief"));
+  if (!b) { p.append(el("div", "empty", "No triage brief for this run.")); return p; }
+  const hard = el("div"); hard.append(el("span", "k", "Hard units: "));
+  (b.hard.length ? b.hard : ["none"]).forEach(u => { const c = el("span", "chip s-escalation mono", u); c.style.marginRight = "4px"; hard.append(c); });
+  p.append(hard); if (b.global) p.append(el("div", "brief", b.global));
+  return p;
+}
+
+function feedPanel() {
+  const p = el("div", "panel"); p.style.marginTop = "14px";
+  p.append(el("h2", null, "Activity"));
+  const f = el("div", "feed");
+  const shown = events.filter(e => ["verdict", "phase", "plan_wait", "steward", "judge_tests", "log"].includes(e.kind)).slice(-250).reverse();
+  for (const e of shown) {
+    let ic = "·", cls = "", text = "", sub = "";
+    if (e.kind === "verdict") {
+      const s = e.status; ic = s === "accepted" ? "✓" : s === "degraded" ? "≈" : s === "failed" ? "✗" : "↻";
+      cls = s === "accepted" ? "ok" : s === "degraded" ? "warn" : "bad";
+      text = `${(e.files || [e.unit]).join(", ")} ${s === "rejected" ? "rejected, retrying" : s}`;
+      if (s !== "accepted" && e.reasons && e.reasons[0]) sub = String(e.reasons[0]).slice(0, 240);
+    } else if (e.kind === "phase") { ic = "▸"; cls = "info"; text = `${e.phase}${e.detail ? " · " + e.detail : ""}`; }
+    else if (e.kind === "plan_wait") { ic = "⏸"; cls = "warn"; text = `paused on plan limit until ${clock(e.until)}`; }
+    else if (e.kind === "judge_tests") { ic = e.ok ? "✓" : "✗"; cls = e.ok ? "ok" : "bad"; text = `tests: ${e.passed ?? "?"} passed, ${e.failed ?? "?"} failed (${e.units} units)`; }
+    else if (e.kind === "steward") { ic = "⚙"; text = `shared types: ${e.requests} requests${e.rejected && e.rejected.length ? ", rejected" : ""}`; }
+    else { text = e.msg || ""; if (!text || text.startsWith("judge:")) continue; }
+    const row = el("div", "ev"), tx = el("div", "tx", text);
+    if (sub) tx.append(el("span", "r", sub));
+    row.append(el("span", "tm", clock(e.t)), el("span", "ic " + cls, ic), tx); f.append(row);
+  }
+  if (!shown.length) f.append(el("div", "empty", "No activity yet."));
+  p.append(f); return p;
+}
+
+function finalPanel(r) {
+  const p = el("div", "panel final"), fin = r.final || {};
+  p.append(el("h2", null, "Result"));
+  p.append(el("div", null, r.complete ? "Every file converted and the final checks passed." : `Not complete${r.stop_reason ? " · " + r.stop_reason : ""}.`));
+  if (r.branch) p.append(el("div", "sub mono", `branch: ${r.branch}`));
+  if (fin.tests) p.append(el("div", "sub", `tests: ${fin.tests.passed} passed, ${fin.tests.failed} failed · matches baseline: ${fin.tests_match_baseline}`));
+  if (fin.tsc_errors != null) p.append(el("div", "sub", `strict type errors: ${fin.tsc_errors} · files left unconverted: ${(fin.remaining_js || []).length}`));
+  return p;
+}
+
+async function openUnit(uid) {
+  const d = await (await fetch(`/api/unit?key=${encodeURIComponent(key)}&uid=${encodeURIComponent(uid)}`)).json();
+  const body = document.getElementById("drawerBody"); body.replaceChildren();
+  body.append(el("h3", null, uid));
+  const st = el("div", "sub"); st.append(el("span", "chip s-" + d.status, d.status)); body.append(st);
+  if (!d.history || !d.history.length) body.append(el("div", "empty", "No attempts yet."));
+  (d.history || []).forEach((h, i) => {
+    const a = el("div", "att"), hd = el("div", "h");
+    const ok = !h.reasons || !h.reasons.length;
+    hd.append(el("span", "chip " + (ok ? "s-accepted" : "s-failed"), ok ? "passed" : "rejected"),
+              el("span", null, `#${i + 1} · ${h.model === "collateral" ? "reopened (another file's change broke it)" : short(h.model) || ""}${h.degraded ? " · degraded" : ""}`));
+    a.append(hd);
+    if (!ok) a.append(el("pre", null, h.reasons.join("\n\n")));
+    body.append(a);
+  });
+  document.getElementById("drawer").classList.add("open");
+}
+function closeDrawer() { document.getElementById("drawer").classList.remove("open"); }
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+
+loadRuns(); setInterval(tick, 1000); setInterval(loadRuns, 5000); if (key) tick();
+</script>
+</body>
+</html>

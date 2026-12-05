@@ -155,6 +155,22 @@ def watch(run: str = typer.Argument(..., help="Run id, or a run directory (e.g. 
 
 
 @app.command()
+def web(run: Optional[str] = typer.Argument(None, help="Run id or run directory to open (default: the newest run)."),
+        port: int = typer.Option(8765, help="Port on 127.0.0.1."),
+        no_browser: bool = typer.Option(False, "--no-browser", help="Don't open a browser window.")) -> None:
+    """Live web dashboard for migration runs (yours, evals, MCP), on http://127.0.0.1 only."""
+    from migration_swarm import web as web_mod
+    extra, select = [], None
+    if run:
+        d = Path(run) if Path(run).is_dir() else runs.RUNS_DIR / run
+        if not (d / "run.json").exists():
+            typer.echo(f"no run at {d}", err=True)
+            raise typer.Exit(1)
+        extra, select = [d], web_mod._key(d.resolve())
+    web_mod.serve(port=port, extra=extra, open_browser=not no_browser, select=select)
+
+
+@app.command()
 def mcp() -> None:
     """Run the MCP server (stdio) for Claude Code and other MCP clients."""
     _load_dotenv()

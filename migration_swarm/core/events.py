@@ -33,6 +33,9 @@ class EventBus:
         self.path = path
         self.listeners: list[Listener] = []
         self._lock = threading.Lock()
+        # latest streaming line per running agent, for views in other processes (progress.json, <=2 writes/s)
+        self._progress: dict[str, dict] = {}
+        self._progress_written = 0.0
 
     def subscribe(self, fn: Listener) -> None:
         self.listeners.append(fn)
@@ -43,8 +46,23 @@ class EventBus:
             if self.path is not None and kind not in EPHEMERAL:
                 with self.path.open("a") as f:
                     f.write(json.dumps(ev, default=str) + "\n")
+            if self.path is not None and kind in ("agent_progress", "agent_done"):
+                self._track_progress(kind, ev)
         for fn in list(self.listeners):
             try:
                 fn(ev)
             except Exception:  # a broken view must never break a run
                 pass
+
+    def _track_progress(self, kind: str, ev: dict) -> None:
+        agent = ev.get("agent")
+        if kind == "agent_done":
+            self._progress.pop(agent, None)
+        else:
+            self._progress[agent] = {"t": ev["t"], "chars": ev.get("chars"), "tail": ev.get("tail")}
+        if kind == "agent_done" or ev["t"] - self._progress_written >= 0.5:
+            self._progress_written = ev["t"]
+            out = self.path.with_name("progress.json")
+            tmp = out.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._progress))
+            tmp.replace(out)  # atomic: readers never see a half-written file

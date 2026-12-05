@@ -163,6 +163,17 @@ The interactive mode walks you through four steps:
 The result is a branch in a local clone, plus a report. Your repo is never modified, and nothing
 is pushed.
 
+### Web dashboard
+
+```bash
+migration-swarm web            # opens http://127.0.0.1:8765 (or the next free port)
+migration-swarm web <run-id>   # open a specific run
+```
+
+A live view of every run (CLI, eval or MCP): the pipeline's progress, files by status, spend, the agents working
+right now with their latest output, the lead's brief, an activity feed, and each file's full attempt history. It
+binds to 127.0.0.1 only and is read-only.
+
 ### From Claude Code (plugin: MCP server + skill)
 
 ```
