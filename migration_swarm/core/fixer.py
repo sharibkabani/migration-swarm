@@ -28,70 +28,86 @@ from migration_swarm.core import plan_llm, providers, runs
 from migration_swarm.core.budget import Usage
 
 
-async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], units: dict, accepted: list[str],
-              *, chat=None, model_role: str = "escalation", guidance: str = "", keep: frozenset = frozenset(),
-              max_usd: float | None = None) -> dict[str, dict]:
-    """Returns {uid: verdict json (+ "files": the candidate)} for every unit the agent changed."""
-    cfg = ctx.cfg
-    fx = cfg.get("fixer") or {}
-    left = ctx.meter.budget_usd - ctx.meter.spent_usd - ctx.meter.reserved_usd
+def agent_cap(ctx, model_role: str, max_usd: float | None) -> float:
+    """Spend cap for one agent pass: its configured cap, never past the run's budget (one step can overshoot)."""
+    fx = ctx.cfg.get("fixer") or {}
     caps = fx.get("max_usd", 1.5)
     if max_usd is None:
         max_usd = float(caps.get(model_role, 1.5) if isinstance(caps, dict) else caps)
-    cap = min(max_usd, left - 0.25)  # one step can overshoot
-    if cap < 0.1:
-        ctx.log(f"fixer: skipped, ${left:.2f} of budget left")
-        return {}
+    left = ctx.meter.budget_usd - ctx.meter.spent_usd - ctx.meter.reserved_usd
+    return min(max_usd, left - 0.25)
+
+
+async def run_agent(ctx, *, name: str, system: str, task: str, tools: list, cap: float, model_role: str = "escalation",
+                    files: list[str] | None = None, chat=None) -> int:
+    """One tool-using agent pass, shared by every agent role (tail agent, lead, polish, config). The loop runs on
+    the host: LangChain create_agent for API backends, the Agent SDK on a Claude plan (pausing through plan
+    limits). Tools run one at a time. Spend is metered and capped; every step is logged to agent_steps.jsonl.
+    Returns the number of model steps made (0 if the agent never ran)."""
+    fx = ctx.cfg.get("fixer") or {}
     model = ctx.llm.model_for(model_role)
-    on_plan = chat is None and getattr(ctx.llm, "backend", "api") == "plan"  # Claude plan: the Agent SDK runs the loop
+    on_plan = chat is None and getattr(ctx.llm, "backend", "api") == "plan"
     if chat is None and not on_plan:
         # most agent steps are mechanical (read, edit, check): thinking is most of the cost, so effort is low
-        chat = providers.chat_model(model, fx.get("effort", "low"), int(cfg["max_output_tokens"]),
-                                    int(cfg["api_max_retries"]))
-    system, task, tools, collect = pack.fixer(ctx, setup, unit_files, residue, units)
-    if guidance:
-        task = guidance + "\n\n" + task
+        chat = providers.chat_model(model, fx.get("effort", "low"), int(ctx.cfg["max_output_tokens"]),
+                                    int(ctx.cfg["api_max_retries"]))
     tools = _serialized(tools)
-    files = [f for uid in residue for f in unit_files[uid]]
-    ctx.emit("agent_start", agent="__fixer__", role=model_role, unit="residue", files=files, model=model,
+    agent_id = f"__{name}__"
+    ctx.emit("agent_start", agent=agent_id, role=model_role, unit=name, files=files or [], model=model,
              attempt=0, degraded=False)
     start, steps, why = ctx.meter.spent_usd, 0, "done"
     step_log = ctx.run_dir / "agent_steps.jsonl"
-
     made = {"n": 0}
 
     def record(n: int, calls: str) -> None:  # durable per-step log: where the agent's time and money went
         made["n"] += 1
         with step_log.open("a") as f:
-            f.write(json.dumps({"t": round(time.time(), 3), "role": model_role, "step": n, "calls": calls,
-                                "spent_usd": round(ctx.meter.spent_usd - start, 5)}) + "\n")
-        ctx.emit("agent_progress", agent="__fixer__", chars=n, tail=f"step {n}: {calls}")
+            f.write(json.dumps({"t": round(time.time(), 3), "agent": name, "role": model_role, "step": n,
+                                "calls": calls, "spent_usd": round(ctx.meter.spent_usd - start, 5)}) + "\n")
+        ctx.emit("agent_progress", agent=agent_id, chars=n, tail=f"step {n}: {calls}")
 
     if on_plan:
-        while True:  # a plan usage limit pauses the agent like any plan call; the drafts so far are kept
+        while True:  # a plan usage limit pauses the agent like any plan call; the work so far is kept
             await ctx.llm.wait_for_plan()
             try:
                 n, usage, status = await plan_llm.plan_agent(
                     model, fx.get("effort", "low"), system, task, tools, max_turns=int(fx.get("max_steps", 60)),
                     max_usd=max(cap - (ctx.meter.spent_usd - start), 0.05), on_step=lambda i, c: record(steps + i, c))
                 steps += n
-                ctx.meter.settle(0.0, model, usage, key="__fixer__")
+                ctx.meter.settle(0.0, model, usage, key=agent_id)
                 runs.write_status(ctx)
                 why = "done" if status == "success" else status
                 break
             except plan_llm.PlanRateLimited as e:
                 ctx.llm.note_plan_limit(e)  # raises PlanLimitReached past plan.max_wait_s: a resumable stop
-            except Exception as e:  # drafts made so far are still judged below
+            except Exception as e:  # the work so far is still judged by the caller
                 why = f"error: {type(e).__name__}: {e}"[:200]
-                (ctx.run_dir / "fixer_error.txt").write_text(traceback.format_exc())
+                (ctx.run_dir / f"{name}_error.txt").write_text(traceback.format_exc())
                 break
     else:
         why = await _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start, record)
         steps = made["n"]
     spent = ctx.meter.spent_usd - start
-    ctx.log(f"fixer: {model_role} agent stopped ({why}) after {steps} model calls, ${spent:.2f}")
-    ctx.emit("agent_done", agent="__fixer__", unit="residue", cost_usd=round(spent, 4), error=None if why == "done" else why)
-    if not made["n"]:  # the agent never ran (e.g. no budget left): its inputs were judged already
+    ctx.log(f"{name}: {model_role} agent stopped ({why}) after {steps} model calls, ${spent:.2f}")
+    ctx.emit("agent_done", agent=agent_id, unit=name, cost_usd=round(spent, 4), error=None if why == "done" else why)
+    return made["n"]
+
+
+async def run(ctx, pack, setup: dict, unit_files: dict, residue: list[str], units: dict, accepted: list[str],
+              *, chat=None, model_role: str = "escalation", guidance: str = "", keep: frozenset = frozenset(),
+              max_usd: float | None = None) -> dict[str, dict]:
+    """The tail agent: finishes `residue` units with the pack's tools, then judges what it changed.
+    Returns {uid: verdict json (+ "files": the candidate)} for every unit the agent changed."""
+    cap = agent_cap(ctx, model_role, max_usd)
+    if cap < 0.1:
+        ctx.log(f"fixer: skipped, ${cap + 0.25:.2f} of budget left")
+        return {}
+    system, task, tools, collect = pack.fixer(ctx, setup, unit_files, residue, units)
+    if guidance:
+        task = guidance + "\n\n" + task
+    made = await run_agent(ctx, name="fixer", system=system, task=task, tools=tools, cap=cap, model_role=model_role,
+                           files=[f for uid in residue for f in unit_files[uid]], chat=chat)
+    if not made:  # the agent never ran (e.g. no budget left): its inputs were judged already
         return {}
     return _judge(ctx, pack, setup, unit_files, residue, accepted, collect, keep)
 

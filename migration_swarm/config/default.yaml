@@ -51,6 +51,11 @@ fixer:                 # tail agents: finish the units the one-shot workers coul
   polish_degraded: true                 # with budget left, tighten degraded units to the strict budgets
   polish_max_usd: 0.5                   # cap for that pass (on top of the tail agent's)
   effort: low                           # agent steps are mostly mechanical; thinking was ~60% of agent cost
+replan:                # failure -> re-plan: if units still fail after the tail agent, the lead revises the plan
+  max_rounds: 1                         # (guidance, hard units, contract) and the failed units get another round
+  min_usd: 0.75                         # only with at least this much budget left
+config_agent:          # pack hook config_task: the agent makes dependency/config/infra changes before setup
+  max_usd: 0.5
 triage:                # one strong-model call: mark hard units (they start on the strong model) + guidance
   enabled: true
   max_hard_share: 0.15                  # at most this share marked hard (replay on yup: at 0.25 it also marked

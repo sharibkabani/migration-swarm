@@ -27,7 +27,7 @@ from langgraph.graph import END, START, StateGraph
 
 from migration_swarm.core import planner, report as report_mod, runs
 from migration_swarm.core.budget import BudgetExceeded, TokenCapExceeded
-from migration_swarm.core import fixer, plansummary
+from migration_swarm.core import configure, fixer, plansummary
 from migration_swarm.core.plan_llm import PlanLimitReached
 from migration_swarm.core.context import RunContext
 
@@ -45,6 +45,7 @@ class RunState(TypedDict, total=False):
     stop_reason: Annotated[str | None, first_set]
     final: dict
     started_at: float
+    replans: int
 
 
 def ladder(attempt: int, n: int, escalate: bool = True, hard: bool = False) -> tuple[str, bool] | None:
@@ -77,6 +78,15 @@ Decide, from the facts given (the migration's rules, sizes, how many units depen
 Reply with one JSON object only:
 {{"global": "<guidance for every unit, at most ~12 short lines>", "units": {{"<unit id>": {{"hard": true|false, "notes": "<unit-specific guidance, or empty>"}}}}}}
 List only units that are hard or need notes."""
+
+
+REPLAN_SYSTEM = """You are the lead engineer of a code migration: {description}. Cheap models converted most units in parallel and a strong agent then worked on the rest, but the units below still fail. Each one gets one more round: the cheap models again, with your new guidance, then the strong agent.
+
+Look for the cause in the plan, not in single lines: a shared type or contract that is wrong or missing, a convention the units contradict each other on, a unit that needs the strong model from the start, or guidance that misled the workers. Repeated failures and units reopened again and again (one unit's change breaking another) point at the plan.
+
+Reply with one JSON object only:
+{{"global": "<revised guidance for every unit, or empty to keep the current one>", "units": {{"<unit id>": {{"hard": true|false, "notes": "<what to do differently>"}}}}, "contract": "<the complete revised contract file, or empty to keep it>"}}
+Mark at most {max_hard} units hard. Never state import paths. A revised contract must keep every name other units already use; it is rejected if anything stops compiling."""
 
 
 def parse_brief(text: str, uids: set[str], max_hard: int) -> dict | None:
@@ -156,6 +166,40 @@ def build(ctx: RunContext, pack) -> StateGraph:
         ctx.emit("phase", phase="plan", detail=f"{len(unit_files)} units in {len(layers)} layers")
         plansummary.write(ctx, plansummary.build(ctx, a, [[u.id for u in l] for l in layers], unit_files))
         return {"layers": [[u.id for u in l] for l in layers], "unit_files": unit_files, "units": units}
+
+    async def config_node(state: RunState) -> dict:
+        """Optional (pack hooks config_task / config_check): the strong agent makes the config, dependency and
+        infrastructure changes the migration needs, before setup installs and baselines. Committed only if the
+        pack's check passes; reverted otherwise."""
+        task = await asyncio.to_thread(pack.config_task, ctx, state["analysis"]) if getattr(pack, "config_task", None) else None
+        if not task:
+            return {}
+        status(phase="config")
+        ctx.emit("phase", phase="config", detail="agent makes the config and dependency changes")
+        cap = fixer.agent_cap(ctx, "escalation", float((cfg.get("config_agent") or {}).get("max_usd", 0.5)))
+        if cap < 0.1:
+            ctx.log("config: skipped, no budget left")
+            return {}
+        check = (lambda: pack.config_check(ctx)) if getattr(pack, "config_check", None) else (lambda: "")
+        tools, changed = configure.file_tools(ctx, list(task["files"]), check)
+        text = (f"Goal: {task['goal']}\nFiles you may change: {', '.join(task['files'])}"
+                + (f"\n\n{task['notes']}" if task.get("notes") else ""))
+        try:
+            await fixer.run_agent(ctx, name="config", system=configure.SYSTEM, task=text, tools=tools, cap=cap)
+        except BudgetExceeded as e:
+            configure.revert(ctx, changed)
+            return {"stop_reason": "plan_limit" if isinstance(e, PlanLimitReached) else "budget"}
+        if not changed:
+            ctx.log("config: no changes")
+            return {}
+        problems = await asyncio.to_thread(check)
+        if problems:
+            ctx.log(f"config: check failed, changes reverted: {problems[:300]}")
+            configure.revert(ctx, changed)
+            return {}
+        ctx.commit("migration-swarm: config changes", "\n".join(sorted(changed)), paths=tuple(sorted(changed)))
+        ctx.log(f"config: committed {sorted(changed)}")
+        return {}
 
     def setup_node(state: RunState) -> dict:
         status(phase="setup")
@@ -405,6 +449,60 @@ def build(ctx: RunContext, pack) -> StateGraph:
         (ctx.run_dir / "units.json").write_text(json.dumps(units))
         ctx.log(f"lead: {sum(1 for u in hard if units[u]['status'] == 'accepted')} of {len(hard)} hard units accepted")
         return {"units": units}
+
+    async def replan_node(state: RunState) -> dict:
+        """Failure -> re-plan (config replan.max_rounds, default 1): when units still fail after the tail agent, the
+        strong model sees their errors and how often they were reopened, then revises the plan: guidance, hard
+        units, and optionally the contract (pack hooks contract_text / apply_contract). The failed units then get
+        a fresh round. A local repair loop cannot fix a bad plan; this can."""
+        rp = cfg.get("replan") or {}
+        done = int(state.get("replans", 0))
+        units = dict(state["units"])
+        failed = [uid for uid, u in units.items() if u["status"] == "failed"]
+        left = ctx.meter.budget_usd - ctx.meter.spent_usd - ctx.meter.reserved_usd
+        if state.get("stop_reason") or not failed or done >= int(rp.get("max_rounds", 1)) \
+                or left < float(rp.get("min_usd", 0.75)):
+            return {}
+        setup = dict(state["setup"])
+        setup_of["setup"] = setup
+        status(phase="replan")
+        ctx.emit("phase", phase="replan", detail=f"lead re-plans {len(failed)} failing units")
+        evidence = []
+        for uid in failed:
+            hist = units[uid]["history"]
+            reopened = sum(1 for h in hist if h.get("model") == "collateral")
+            last = [r[:300] for h in hist[-3:] for r in h["reasons"][:4]]
+            evidence.append(f"### {uid} ({len(hist)} attempts, reopened {reopened} times)\n" + "\n".join(f"- {r}" for r in last))
+        b = brief()
+        contract = pack.contract_text(ctx, setup) if getattr(pack, "contract_text", None) else None
+        view = ("Current guidance:\n" + (b.get("global") or "(none)") + "\n\nFailing units:\n" + "\n\n".join(evidence)
+                + (f"\n\nCurrent contract:\n```\n{contract}\n```" if contract else ""))
+        max_hard = max(1, int(len(state["unit_files"]) * float((cfg.get("triage") or {}).get("max_hard_share", 0.15))))
+        try:
+            r = await ctx.llm.complete("steward", REPLAN_SYSTEM.format(description=pack.DESCRIPTION, max_hard=max_hard),
+                                       view, key="__replan__")
+        except BudgetExceeded as e:
+            return {"stop_reason": "plan_limit" if isinstance(e, PlanLimitReached) else "budget"}
+        new = parse_brief(r.text, set(state["unit_files"]), max_hard)
+        if new is None:
+            ctx.log("replan: reply was not a usable plan; keeping the result")
+            return {"replans": done + 1}
+        merged = {"global": new["global"] or b.get("global", ""),
+                  "units": {**(b.get("units") or {}), **new["units"]}}
+        m = re.search(r"\{.*\}", r.text, re.S)
+        revised = str((json.loads(m.group(0)) if m else {}).get("contract") or "").strip()
+        if revised and getattr(pack, "apply_contract", None):
+            why = await asyncio.to_thread(pack.apply_contract, ctx, setup, "```ts\n" + revised + "\n```"
+                                          if "```" not in revised else revised)
+            ctx.log("replan: contract revised" if not why else f"replan: revised contract rejected, kept: {why[:3]}")
+        for uid in failed:  # a fresh round: back to the first rung, history kept (retries start from the last draft)
+            u = units[uid]
+            units[uid] = {**u, "status": "pending", "rewind": u["attempts"]}
+        (ctx.run_dir / "units.json").write_text(json.dumps(units))
+        (ctx.run_dir / f"brief.replan{done + 1}.json").write_text(json.dumps(merged, indent=1))
+        ctx.log(f"replan: round {done + 1}: {len(failed)} units get another round; hard: "
+                f"{[u for u, v in merged['units'].items() if v.get('hard')][:8]}")
+        return {"units": units, "setup": {**setup, "brief": merged}, "replans": done + 1}
 
     async def migrate_node(state: RunState) -> dict:
         setup, unit_files = state["setup"], state["unit_files"]
@@ -684,23 +782,28 @@ def build(ctx: RunContext, pack) -> StateGraph:
     g = StateGraph(RunState)
     g.add_node("analyze", analyze_node)
     g.add_node("plan", plan_node)
+    g.add_node("config", config_node)
     g.add_node("setup", setup_node)
     g.add_node("contract", contract_node)
     g.add_node("triage", triage_node)
     g.add_node("lead", lead_node)
     g.add_node("migrate", migrate_node)
     g.add_node("fixer", fixer_node)
+    g.add_node("replan", replan_node)
     g.add_node("finalize", finalize_node)
     g.add_node("report", report_node)
     g.add_edge(START, "analyze")
     g.add_edge("analyze", "plan")
-    g.add_edge("plan", "setup")
+    g.add_edge("plan", "config")
+    g.add_conditional_edges("config", lambda s: "finalize" if s.get("stop_reason") else "setup", ["finalize", "setup"])
     g.add_conditional_edges("setup", lambda s: "finalize" if s.get("stop_reason") else "contract", ["finalize", "contract"])
     g.add_conditional_edges("contract", lambda s: "finalize" if s.get("stop_reason") else "triage", ["finalize", "triage"])
     g.add_conditional_edges("triage", lambda s: "finalize" if s.get("stop_reason") else "lead", ["finalize", "lead"])
     g.add_conditional_edges("lead", lambda s: "finalize" if s.get("stop_reason") else "migrate", ["finalize", "migrate"])
     g.add_edge("migrate", "fixer")
-    g.add_edge("fixer", "finalize")
+    g.add_edge("fixer", "replan")
+    g.add_conditional_edges("replan", lambda s: "migrate" if not s.get("stop_reason") and any(
+        u["status"] == "pending" for u in s["units"].values()) else "finalize", ["migrate", "finalize"])
     g.add_edge("finalize", "report")
     g.add_edge("report", END)
     return g
@@ -717,7 +820,7 @@ async def execute(ctx: RunContext, pack, *, resume: bool = False, approve=None) 
     async with AsyncSqliteSaver.from_conn_string(str(ctx.run_dir / "checkpoints.sqlite")) as saver:
         # approve: async callable(state values after planning) -> bool. The run pauses before setup
         # (nothing spent yet) and continues only if it returns True.
-        app = build(ctx, pack).compile(checkpointer=saver, interrupt_before=["setup"] if approve else None)
+        app = build(ctx, pack).compile(checkpointer=saver, interrupt_before=["config"] if approve else None)
         config = {"configurable": {"thread_id": ctx.run_id}, "max_concurrency": int(ctx.cfg["concurrency"]),
                   "recursion_limit": 100000}
         if not resume:

@@ -436,6 +436,8 @@ The core is migration-agnostic. A pack is a module in `migration_swarm/migration
 | `triage_context(ctx, setup, unit_files)` | – | compact text view of every unit for triage |
 | `fixer(ctx, setup, unit_files, residue, units)` | – | tail-agent `(system, task, tools, collect)`: narrow tools (read, edit in memory, check) |
 | `report_final(final)` | – | lines for the report's "Final checks" section (default: the `finalize` result's scalar fields) |
+| `config_task(ctx, analysis)`, `config_check(ctx)` | – | config/dependency/infra work for the config agent: `{goal, files (globs), notes}`, and its check ("" = fine) |
+| `contract_text(ctx, setup)` | – | the current contract, shown to the re-plan step so it can revise it |
 | `eval_prepare`, `eval_score`, `eval_flatten`, `EVAL_TABLE`, `BASELINES` | – | benchmark harness |
 
 Everything else is in the core and applies to every pack: scheduling (optimistic, reopen and repair), per-unit
@@ -497,3 +499,32 @@ the hubs were reopened and lost. Now the units triage marks hard are protected. 
 breaks one is rejected and reverted, with the hub's new errors as its reasons, so the small file adapts to the
 hub, as the worker prompt already asks ("keep the exported API compatible"). Breaking any other unit still
 reopens that unit.
+
+## 18. Config agent and the re-plan loop (2026-12-05)
+
+```
+analyze → plan → [approval] → config → setup → contract → triage → lead → migrate → tail agent ─┐
+                                                                     ↑                            │ failures left
+                                                                     └──────── replan ←───────────┘ (bounded)
+```
+
+Both are core features, available to any pack. They follow the reference migration architecture (an orchestrator
+with code, dependency and config agents, and a failure → re-plan loop) without giving up the deterministic judge.
+
+- **Config agent** (`core/configure.py`, pack hooks `config_task(ctx, analysis)` and `config_check(ctx)`).
+  Migrations often need changes outside the source units: dependencies, build and test config, infrastructure,
+  env templates. The pack returns a goal plus the globs of files that may change. The strong agent edits only
+  those files through core-owned tools (reading anywhere, writing only within the globs and inside the repo) and
+  runs the pack's check. If the final check passes, the changes are committed; otherwise they are reverted. It
+  runs after plan approval (the pause is now before `config`, the first step that spends) and before setup, so
+  setup installs and baselines what it changed. Cap: `config_agent.max_usd`. js-to-ts needs none (setup does its
+  config deterministically). A pack such as MongoDB → Postgres would use it for the driver dependencies, the
+  database service in compose and test config, and env templates.
+- **Re-plan loop** (`replan_node`, `replan.max_rounds` default 1, `replan.min_usd`). A local repair loop can fix a
+  file but not a bad plan. When units still fail after the tail agent, the strong model sees each one's last
+  errors, how often it was reopened, the current guidance, and the current contract (optional pack hook
+  `contract_text`). It returns revised guidance, revised hard markings, and optionally a revised contract,
+  applied through `apply_contract` and rejected if anything stops compiling. The failed units go back to the
+  first rung and get a fresh round (cheap workers, then the tail agent), starting from their last drafts.
+- **Shared agent runner** (`fixer.run_agent`). The tail agent, lead, polish and config agent share one loop:
+  API or plan backend, tools run one at a time, a metered and capped spend, a per-step log, and plan-limit pauses.

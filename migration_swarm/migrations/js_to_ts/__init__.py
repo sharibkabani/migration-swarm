@@ -162,6 +162,12 @@ def apply_steward(ctx: RunContext, setup_info: dict, text: str) -> list[str]:
 apply_contract = apply_steward  # the contract is checked like any steward edit
 
 
+def contract_text(ctx: RunContext, setup_info: dict) -> str | None:
+    """The current contract (the shared types file), shown to the re-plan step."""
+    p = ctx.workdir / setup_info["shared_types_path"]
+    return p.read_text() if p.exists() else None
+
+
 from migration_swarm.migrations.js_to_ts.fixer import fixer  # noqa: E402,F401  (core residue fixer hook)
 
 
