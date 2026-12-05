@@ -72,7 +72,7 @@ TRIAGE_SYSTEM = """You are the lead engineer planning a code migration: {descrip
 
 Decide, from the facts given (the migration's rules, sizes, how many units depend on each, patterns found, inferred declarations, installed packages and their types):
 1. Which units are hard for a cheap model: typically large units, units many others depend on (their types become everyone's contract), and units with patterns that are tricky to type or translate. Mark at most {max_hard} units hard; most units should not be.
-2. Guidance that makes the cheap models succeed: which installed libraries' types or APIs to use, conventions to keep consistent across units, and pitfalls you can see. Be concrete and short. Only state what you are confident about. A deterministic judge enforces the rules given below; never suggest anything they forbid.
+2. Guidance that makes the cheap models succeed: which installed libraries' types or APIs to use, conventions to keep consistent across units, and pitfalls you can see. Be concrete and short. Only state what you are confident about. A deterministic judge enforces the rules given below; never suggest anything they forbid. Never state import paths or specifiers: each worker is given the exact import line for its own location.
 
 Reply with one JSON object only:
 {{"global": "<guidance for every unit, at most ~12 short lines>", "units": {{"<unit id>": {{"hard": true|false, "notes": "<unit-specific guidance, or empty>"}}}}}}
@@ -378,7 +378,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
         fx = cfg.get("fixer") or {}
         setup_of["setup"] = state["setup"]
         hard = [uid for uid, u in state["units"].items() if u["status"] == "pending" and is_hard(uid)]
-        if not hard or not tail_agent or not fx.get("lead_hard", True):
+        if not hard or not tail_agent or not fx.get("lead_hard", False):
             return {}
         status(phase="lead")
         ctx.emit("phase", phase="lead", detail=f"strong agent converts {len(hard)} hard units before the workers start")
@@ -641,7 +641,9 @@ def build(ctx: RunContext, pack) -> StateGraph:
         degraded = sorted((uid for uid, u in units.items() if u["status"] == "degraded"),
                           key=lambda x: sum(v for v in (units[x].get("escapes") or {}).values() if isinstance(v, (int, float))))
         polish_left = float(fx.get("polish_max_usd", 0.5))
-        for uid in degraded if fx.get("polish_degraded", True) else []:
+        # correctness first: polish only once every unit is converted (budget goes to failures before quality)
+        all_converted = not any(u["status"] == "failed" for u in units.values())
+        for uid in degraded if fx.get("polish_degraded", True) and all_converted else []:
             if polish_left < 0.1 or state.get("stop_reason"):
                 break
             ctx.emit("phase", phase="fixer", detail=f"agent tightens degraded unit {uid}")

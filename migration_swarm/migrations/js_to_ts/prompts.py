@@ -36,7 +36,7 @@ WORKER_SYSTEM = """You convert JavaScript modules to strict TypeScript, one modu
 4. Only import type names that exist: for npm packages, use the exported names listed in the request (taken from the installed type declarations); if a name you want is not listed, derive the type instead (`ReturnType<typeof fn>`, `Parameters<...>`, indexed access) or declare a local interface. Types of other project modules are given as declarations. Reuse them via `import type`; do not redeclare them. The declarations of not-yet-migrated modules are inferred from JavaScript and may be loose; type your side precisely anyway.
 5. If a type is shared by several modules and does not exist yet, declare it locally and also request it from the shared-types steward (it will be added to `{shared_path}` for later modules).
 6. Keep comments and JSDoc. You may turn JSDoc types into TypeScript types.
-7. Old-style constructor functions with prototype methods (`function Foo() {{...}}` plus `Foo.prototype.bar = function () {{...}}`, `Foo.prototype = {{...}}` or `inherits(Foo, Base, {{...}})`) stay functions; converting them to a class changes the emitted JavaScript. Declare `interface Foo {{ ... }}` with the same name (it merges with the function) listing every field and method used on `this`, and give the constructor and every prototype method a `this: Foo` first parameter (`this` parameters are erased). Never type `this` as `any`: a guard like `if (!(this instanceof Foo))` then narrows `this` to `{{}}`. This applies only to functions; members of a real `class` are typed as normal class members, and a class `constructor` cannot have a `this` parameter. The inferred declarations of this file list the instance shape TypeScript sees."""
+7. Old-style constructor functions with prototype methods (`function Foo() {{...}}` plus `Foo.prototype.bar = function () {{...}}`, `Foo.prototype = {{...}}` or `inherits(Foo, Base, {{...}})`) stay functions; converting them to a class changes the emitted JavaScript. Declare `interface Foo {{ ... }}` with the same name (it merges with the function) listing every field and method used on `this`, and give the constructor and every prototype method a `this: Foo` first parameter (`this` parameters are erased). Never type `this` as `any`: a guard like `if (!(this instanceof Foo))` then narrows `this` to `{{}}`. This applies only to functions: a real `class` is typed with class members, never with a same-named interface (merging one into an exported class fails with TS2652), and a class `constructor` cannot have a `this` parameter. The inferred declarations of this file list the instance shape TypeScript sees."""
 
 FULL_FORMAT = """Reply with exactly this format and nothing else:
 ```ts
@@ -84,7 +84,7 @@ Reply with exactly one block:
 
 CONTRACT_SYSTEM = """You design the shared TypeScript types for a JavaScript codebase that cheap worker models are about to migrate to strict TypeScript, one file each, in parallel. They will import your file, so cross-file types stay consistent (one name per concept, no two incompatible types for the same data).
 
-Write `{path}` with the domain types more than one module uses: the central data types (e.g. node/element/document types), option objects, callback and handler signatures, and the type of the main exported objects. Prefer re-exporting or aliasing the types the npm packages already declare (`export type {{ Node }} from "pkg"`, `export type X = import("pkg").Y`) over redefining them. Where the package ships hand-written declarations, follow their names and shapes. When several modules add methods to one object (mixins: `Object.assign(Foo.prototype, mod)`, plugins, `inherits(...)`), declare that object's complete interface here once, with every method each module contributes, so the modules type `this` with it instead of each inventing a conflicting partial interface. Otherwise keep it small: only types more than one module needs.
+Write `{path}` with the domain types more than one module uses: the central data types (e.g. node/element/document types), option objects, callback and handler signatures, and the type of the main exported objects. Prefer re-exporting or aliasing the types the npm packages already declare (`export type {{ Node }} from "pkg"`, `export type X = import("pkg").Y`) over redefining them. Where the package ships hand-written declarations, follow their names and shapes. Keep it small: only types more than one module needs.
 
 Rules:
 - Only type-level declarations: `export interface`, `export type`, `import type`, `export type {{ ... }} from`. No runtime code.
@@ -113,6 +113,16 @@ def contract_messages(*, path: str, declarations: dict[str, str], npm: dict[str,
 
 def ts_name(js: str) -> str:
     return re.sub(r"\.(c|m)?js$", lambda m: f".{m.group(1) or ''}ts", js)
+
+
+def shared_import(module_path: str, shared_path: str, style: str) -> str:
+    """The import specifier of the shared types file from one module, e.g. './__msw_shared_types__' from src/a.js and
+    '../__msw_shared_types__' from src/util/b.js. Workers guessed it (and a brief once dictated one path for every
+    file), and each wrong guess cost an attempt (TS2307)."""
+    import posixpath
+    rel = posixpath.relpath(re.sub(r"\.(c|m)?ts$", "", shared_path), posixpath.dirname(module_path) or ".")
+    rel = rel if rel.startswith(".") else "./" + rel
+    return rel + (".js" if style == "esm-node" else "")
 
 
 def worker_messages(*, style: str, shared_path: str, files: dict[str, str], deps_dts: dict[str, str],
@@ -147,7 +157,10 @@ def worker_messages(*, style: str, shared_path: str, files: dict[str, str], deps
         parts.append(f"The package's hand-written public type declarations (`{package_types['path']}`). Where they "
                      f"describe this code, use the same type names and signatures:\n```ts\n{package_types['text']}\n```")
     if shared_types:
-        parts.append(f"Shared types file `{shared_path}` (import with `import type`):\n```ts\n{shared_types}\n```")
+        spec = shared_import(next(iter(files)), shared_path, style)
+        parts.append(f"Shared types file `{shared_path}`. From this module import it exactly as "
+                     f"`import type {{ ... }} from '{spec}';` (that path is computed for this file; do not change it):"
+                     f"\n```ts\n{shared_types}\n```")
     if dependents:
         parts.append("Modules that import this one (keep the exported API compatible): " + ", ".join(dependents[:30]))
     stable = len(parts)  # everything above is the same on every attempt: cached across retries

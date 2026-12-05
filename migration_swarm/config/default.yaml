@@ -45,7 +45,8 @@ fixer:                 # tail agents: finish the units the one-shot workers coul
                                         # (on yup the Haiku agent fixed none of the 3 leftovers and added ~4 min)
   max_usd: {worker: 0.4, escalation: 1.5}
   max_steps: 60
-  lead_hard: true                        # the agent converts triage's hard units before the workers start
+  lead_hard: false                       # experimental: the agent converts triage's hard units before the workers
+                                        # start (2 yup runs, both failed for other reasons; unproven, so off)
   lead_max_usd: 1.0                     # cap for that pass
   polish_degraded: true                 # with budget left, tighten degraded units to the strict budgets
   polish_max_usd: 0.5                   # cap for that pass (on top of the tail agent's)

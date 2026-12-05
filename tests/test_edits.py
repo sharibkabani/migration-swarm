@@ -153,3 +153,17 @@ def test_an_edit_block_with_two_separators_is_rejected_not_pasted_into_the_file(
     full = "```ts\n// file: lib/a.ts\nconst a = 1;\n=======\nconst b = 2;\n```"
     files, _, problems = parse_worker_output(full, ["lib/a.js"], PREV)
     assert files == {} and any("markers" in p for p in problems)
+
+
+def test_each_worker_gets_the_exact_shared_types_import_for_its_location():
+    """yup regressed when a triage brief dictated '../__msw_shared_types__' to every file: files directly in src/
+    failed their first attempt with TS2307. The specifier is computed per file."""
+    from migration_swarm.migrations.js_to_ts.prompts import shared_import, worker_messages
+    shared = "src/__msw_shared_types__.ts"
+    assert shared_import("src/string.js", shared, "esm-bundled") == "./__msw_shared_types__"
+    assert shared_import("src/util/reach.js", shared, "esm-bundled") == "../__msw_shared_types__"
+    assert shared_import("src/a/b/c.js", shared, "esm-node") == "../../__msw_shared_types__.js"
+    assert shared_import("lib/x.js", "lib/__msw_shared_types__.ts", "cjs") == "./__msw_shared_types__"
+    _, user = worker_messages(style="esm-bundled", shared_path=shared, files={"src/string.js": "x"}, deps_dts={},
+                              shared_types="export type A = 1;", dependents=[], retry=None, degraded=False)
+    assert "from './__msw_shared_types__';" in "".join(user)

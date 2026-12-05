@@ -130,6 +130,7 @@ def test_lead_types_the_hard_unit_first_and_dependents_see_its_typed_declaration
     monkeypatch.setattr(runs, "RUNS_DIR", tmp_path / "runs")
     cfg = config.load(budget_usd=2.0, concurrency=4)
     cfg["js_to_ts"] = {"install_types": False, "infer_from_usage": False}
+    cfg["fixer"] = {**cfg["fixer"], "lead_hard": True}   # opt-in
     spec = RepoSpec("node:22-bookworm", "mkdir -p node_modules", "node --test", "node-test", ["lib"], ["test"])
     ctx = runs.create(str(repo), "js-to-ts", spec, cfg, run_id="lead")
     ctx.llm = LLM(cfg, ctx.meter, ctx.run_id, ctx.migration, factory=lambda *a: Workers(answers=GOOD))

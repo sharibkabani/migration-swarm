@@ -93,6 +93,7 @@ def _lead_run(tmp_path, monkeypatch, lead_accepts: bool):
     rd = tmp_path / "run"
     rd.mkdir()
     cfg = config.load(budget_usd=3.0, concurrency=4)
+    cfg["fixer"] = {**cfg["fixer"], "lead_hard": True}   # opt-in
     ctx = RunContext("lead", "js-to-ts", rd, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
                      cfg, CostMeter(3.0, cfg["prices"]))
     ctx.git = lambda *a, **k: "HEAD"

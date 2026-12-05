@@ -183,3 +183,28 @@ declarations, capped at 30k characters, and the triage guidance).
 **Approach.** Treat plan runs as costing the same work as API runs. Budget about one full cheerio-size run per
 Pro window, and ask before starting one. If plan-heavy use matters, lower the per-unit inferred-declaration cap
 first: it is the largest prompt addition, and it is cached only across retries of the same unit.
+
+## 11. Regression after v7 (diagnosed 2026-12-05)
+
+**Evidence.** yup succeeded three runs in a row (v3, v4, v7). In each, Haiku failed only `mixed`, `object` and
+`array`, and the tail agent finished them. From yup-api (2026-12-02) on, Haiku also failed files it used to pass
+(`Reference`, `date`, `string`, `createValidation`, `number`). Their first-attempt errors show why:
+- **A wrong shared-types import.** Four first attempts failed with TS2307 `Cannot find module
+  '../__msw_shared_types__'`. The triage brief had started dictating one import path to every file
+  ("`import type` from '../__msw_sh…'"). That path is right only for files in `src/util/`. v7's brief named no
+  path.
+- **Rule 7 misapplied.** Haiku merged a same-named interface into `Reference`, an exported class (TS2652, twice).
+- **An unproven contract instruction.** "Declare the full mixin interface" arrived with the regression, and
+  interfaces then failed to extend the contract's `BaseSchema` (TS2430).
+- The lead runs failed for other reasons (a test-overlay bug, then hubs being reopened), so the lead phase is
+  unproven.
+
+**Changes.**
+- Each worker is given the exact import line for the shared types file, computed from its own location.
+- Triage may not state import paths.
+- Rule 7 forbids same-named interfaces on classes.
+- The contract instruction is reverted.
+- The lead phase is off by default (`fixer.lead_hard: true` to try it).
+- Polish runs only once every unit is converted.
+- Kept: the bug fixes since v7 (the test overlay, markers, export rule, plan limits, the middle judging round,
+  protected hubs).
