@@ -77,7 +77,7 @@ async def plan_call(model: str, effort: str, max_tokens: int, system: str, user:
         # Claude Code uses its own default mode, which on a 19 KB file measured ~65% more output tokens and
         # ~5x the prompt tokens of the same call with adaptive thinking.
         tools=[], system_prompt=system, model=model.split(":", 1)[-1], max_turns=1, effort=effort,
-        thinking={"type": "adaptive"},
+        thinking={"type": "adaptive", "display": "summarized"},
         setting_sources=[], cwd=_cwd(), extra_args={"no-session-persistence": None},
         include_partial_messages=on_text is not None,
         env={"CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(max_tokens), "DISABLE_AUTOUPDATER": "1",
@@ -86,6 +86,7 @@ async def plan_call(model: str, effort: str, max_tokens: int, system: str, user:
     rejected = None
     result = None
     streamed: list[str] = []
+    thought: list[str] = []  # the summarized thinking, for the live views
     last = 0.0
     # On a failed run the SDK yields the error ResultMessage and then raises ResultError when the CLI
     # exits non-zero. The result message has everything we need, so handle that below instead.
@@ -93,11 +94,11 @@ async def plan_call(model: str, effort: str, max_tokens: int, system: str, user:
         async for m in query(prompt=user, options=opts):
             if isinstance(m, StreamEvent):
                 d = m.event.get("delta") or {}
-                if m.event.get("type") == "content_block_delta" and d.get("type") == "text_delta":
-                    streamed.append(d.get("text", ""))
+                if m.event.get("type") == "content_block_delta" and d.get("type") in ("text_delta", "thinking_delta"):
+                    (streamed if d["type"] == "text_delta" else thought).append(d.get("text") or d.get("thinking") or "")
                     if on_text and time.monotonic() - last > 0.4:
                         last = time.monotonic()
-                        on_text("".join(streamed))
+                        on_text("".join(streamed), "".join(thought))
             elif isinstance(m, AssistantMessage):
                 texts += [b.text for b in m.content if isinstance(b, TextBlock)]
             elif isinstance(m, RateLimitEvent) and m.rate_limit_info.status == "rejected":
@@ -147,8 +148,8 @@ async def plan_agent(model: str, effort: str, system: str, task: str, tools: lis
     Returns (assistant turns, usage, stop reason). Raises PlanRateLimited when the plan's limit stops it."""
     import asyncio
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, RateLimitEvent, ResultError, ResultMessage,
-                                  TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server,
-                                  query, tool)
+                                  TextBlock, ThinkingBlock, ToolResultBlock, ToolUseBlock, UserMessage,
+                                  create_sdk_mcp_server, query, tool)
 
     def sdk_tool(fn):
         schema = tool_schema(fn)
@@ -166,7 +167,7 @@ async def plan_agent(model: str, effort: str, system: str, task: str, tools: lis
     opts = ClaudeAgentOptions(
         tools=[], mcp_servers={"pack": server}, allowed_tools=[f"mcp__pack__{t.__name__}" for t in tools],
         system_prompt=system, model=model.split(":", 1)[-1], max_turns=max_turns, effort=effort,
-        thinking={"type": "adaptive"}, max_budget_usd=max_usd, setting_sources=[], cwd=_cwd(),
+        thinking={"type": "adaptive", "display": "summarized"}, max_budget_usd=max_usd, setting_sources=[], cwd=_cwd(),
         extra_args={"no-session-persistence": None},
         env={"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
     steps, rejected, result = 0, None, None
@@ -174,7 +175,9 @@ async def plan_agent(model: str, effort: str, system: str, task: str, tools: lis
         async for m in query(prompt=task, options=opts):
             if on_event and isinstance(m, AssistantMessage):
                 for b in m.content:
-                    if isinstance(b, TextBlock) and b.text.strip():
+                    if isinstance(b, ThinkingBlock) and b.thinking.strip():
+                        on_event({"type": "thinking", "text": b.thinking})
+                    elif isinstance(b, TextBlock) and b.text.strip():
                         on_event({"type": "text", "text": b.text})
                     elif isinstance(b, ToolUseBlock):
                         on_event({"type": "tool_call", "name": b.name.removeprefix("mcp__pack__"), "args": b.input})

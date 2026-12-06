@@ -76,9 +76,11 @@ def test_event_bus_keeps_live_agent_progress_for_other_processes(tmp_path):
 def test_live_transcripts_for_workers_and_tool_agents(tmp_path):
     bus = EventBus(tmp_path / "events.jsonl")
     bus.emit("agent_progress", agent="src/a.js", chars=5, tail="x", text="first")
-    bus.emit("agent_progress", agent="src/a.js", chars=11, tail="x", text="first chunk")   # throttled: not yet written
+    bus.emit("agent_progress", agent="src/a.js", chars=11, tail="x", text="first chunk",   # throttled: not yet written
+             thinking="The cast is needed because")
     bus.emit("agent_done", agent="src/a.js")                                                 # ... but flushed at the end
     assert (tmp_path / "live" / "src__a.js.txt").read_text() == "first chunk"
+    assert (tmp_path / "live" / "src__a.js.thinking.txt").read_text() == "The cast is needed because"
     bus.emit("agent_log", agent="__fixer__", entry={"type": "tool_call", "name": "edit_many", "args": {"path": "a.ts"}})
     bus.emit("agent_log", agent="__fixer__", entry={"type": "tool_result", "name": "edit_many", "text": "ok"})
     events = (tmp_path / "events.jsonl").read_text() if (tmp_path / "events.jsonl").exists() else ""
@@ -92,7 +94,7 @@ def test_live_transcripts_for_workers_and_tool_agents(tmp_path):
     try:
         key = next(r["key"] for r in json.loads(_get(port, "/api/runs")[1]) if r["run_id"] == "r")
         worker = json.loads(_get(port, f"/api/agent?key={key}&agent=src/a.js")[1])
-        assert worker["text"] == "first chunk"
+        assert worker["text"] == "first chunk" and worker["thinking"] == "The cast is needed because"
         tool = json.loads(_get(port, f"/api/agent?key={key}&agent=__fixer__&after=0")[1])
         assert [e["type"] for e in tool["entries"]] == ["tool_call", "tool_result"] and tool["entries"][0]["args"] == {"path": "a.ts"}
         again = json.loads(_get(port, f"/api/agent?key={key}&agent=__fixer__&after={tool['offset']}")[1])
@@ -102,3 +104,12 @@ def test_live_transcripts_for_workers_and_tool_agents(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_thinking_text_reads_summarized_thinking_blocks():
+    from langchain_core.messages import AIMessage
+    from migration_swarm.core.llm import thinking_text
+    msg = AIMessage(content=[{"type": "thinking", "thinking": "Check the regex ", "signature": "s"},
+                             {"type": "thinking", "thinking": "groups first."}, {"type": "text", "text": "Done."}])
+    assert thinking_text(msg) == "Check the regex groups first." and msg.text == "Done."
+    assert thinking_text(AIMessage(content="plain")) == ""

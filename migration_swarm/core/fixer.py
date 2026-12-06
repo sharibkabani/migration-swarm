@@ -26,6 +26,7 @@ from langgraph.errors import GraphRecursionError
 
 from migration_swarm.core import plan_llm, providers, runs
 from migration_swarm.core.budget import Usage
+from migration_swarm.core.llm import thinking_text
 
 
 def agent_cap(ctx, model_role: str, max_usd: float | None) -> float:
@@ -134,6 +135,8 @@ async def _langchain_loop(ctx, chat, model, system, task, tools, fx, cap, start,
             for val in update.values():
                 for m in (val or {}).get("messages", []) if isinstance(val, dict) else []:
                     if isinstance(m, AIMessage):
+                        if (thought := thinking_text(m)).strip():
+                            note({"type": "thinking", "text": thought})
                         if m.text.strip():
                             note({"type": "text", "text": m.text})
                         for call in m.tool_calls:

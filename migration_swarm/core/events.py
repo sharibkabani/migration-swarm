@@ -43,7 +43,7 @@ class EventBus:
         self._progress: dict[str, dict] = {}
         self._progress_written = 0.0
         self._text_written: dict[str, float] = {}
-        self._latest_text: dict[str, str] = {}
+        self._latest_text: dict[str, tuple[str, str]] = {}  # (reply, thinking) so far
 
     def subscribe(self, fn: Listener) -> None:
         self.listeners.append(fn)
@@ -73,14 +73,14 @@ class EventBus:
         if kind == "agent_done":
             self._progress.pop(agent, None)
             if self._latest_text.get(agent) is not None:  # the final reply, even if the last throttled write was skipped
-                self._write_text(agent, self._latest_text.pop(agent))
+                self._write_text(agent, *self._latest_text.pop(agent))
         else:
             if ev.get("text") is not None:
-                self._latest_text[agent] = ev["text"]
+                self._latest_text[agent] = (ev["text"], ev.get("thinking") or "")
             self._progress[agent] = {"t": ev["t"], "chars": ev.get("chars"), "tail": ev.get("tail")}
             if ev.get("text") is not None and ev["t"] - self._text_written.get(agent, 0) >= 0.5:
-                self._text_written[agent] = ev["t"]  # a worker's reply so far (live/<agent>.txt)
-                self._write_text(agent, ev["text"])
+                self._text_written[agent] = ev["t"]  # a worker's reply so far (live/<agent>.txt, .thinking.txt)
+                self._write_text(agent, ev["text"], ev.get("thinking") or "")
         if kind == "agent_done" or ev["t"] - self._progress_written >= 0.5:
             self._progress_written = ev["t"]
             out = self.path.with_name("progress.json")
@@ -88,9 +88,11 @@ class EventBus:
             tmp.write_text(json.dumps(self._progress))
             tmp.replace(out)  # atomic: readers never see a half-written file
 
-    def _write_text(self, agent: str, text: str) -> None:
+    def _write_text(self, agent: str, text: str, thinking: str = "") -> None:
         live = self.path.with_name("live")
         live.mkdir(exist_ok=True)
-        tmp = live / f"{live_name(agent)}.txt.tmp"
-        tmp.write_text(text)
-        tmp.replace(live / f"{live_name(agent)}.txt")
+        for suffix, body in ((".txt", text), (".thinking.txt", thinking)):
+            if body or suffix == ".txt":
+                tmp = live / f"{live_name(agent)}{suffix}.tmp"
+                tmp.write_text(body)
+                tmp.replace(live / f"{live_name(agent)}{suffix}")

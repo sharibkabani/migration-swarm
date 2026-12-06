@@ -104,7 +104,7 @@ class LLM:
                 msg = chunk if msg is None else msg + chunk
                 if (now := time.monotonic()) - last > 0.4:
                     last = now
-                    self._progress(key, msg.text)
+                    self._progress(key, msg.text, thinking_text(msg))
             if msg is None:
                 raise RuntimeError(f"{model} returned an empty stream")
         except BaseException:
@@ -114,9 +114,9 @@ class LLM:
         cost = self.meter.settle(reservation, model, usage, key=key)
         return LLMResult(msg.text, model, cost, usage, _stop_reason(msg))
 
-    def _progress(self, key: str, text: str) -> None:
+    def _progress(self, key: str, text: str, thinking: str = "") -> None:
         tail = next((ln.strip() for ln in reversed(text.splitlines()) if ln.strip()), "")
-        self.emit("agent_progress", agent=key, chars=len(text), tail=tail[:160], text=text)
+        self.emit("agent_progress", agent=key, chars=len(text), tail=tail[:160], text=text, thinking=thinking)
 
     def note_plan_limit(self, e: "plan_llm.PlanRateLimited") -> None:
         """A plan usage limit was hit: pause every plan call until it resets (shared by all callers).
@@ -143,7 +143,7 @@ class LLM:
             reservation = self.meter.reserve(model, est_prompt, max_out, key=key)
             try:
                 reply = await self.plan_caller(model, effort, max_out, system, user,
-                                               on_text=lambda t: self._progress(key, t))
+                                               on_text=lambda t, th="": self._progress(key, t, th))
             except plan_llm.PlanRateLimited as e:
                 self.meter.release(reservation)
                 self.note_plan_limit(e)
@@ -153,3 +153,11 @@ class LLM:
                 raise
             cost = self.meter.settle(reservation, model, reply.usage, key=key)
             return LLMResult(reply.text, model, cost, reply.usage, reply.stop_reason)
+
+
+def thinking_text(msg) -> str:
+    """The (summarized) thinking in a LangChain message's content blocks; "" if none."""
+    content = getattr(msg, "content", None)
+    if not isinstance(content, list):
+        return ""
+    return "".join(b.get("thinking") or "" for b in content if isinstance(b, dict) and b.get("type") == "thinking")

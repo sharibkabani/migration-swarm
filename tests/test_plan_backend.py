@@ -110,7 +110,7 @@ def test_plan_call_sets_adaptive_thinking_and_maps_output_cap(monkeypatch):
 
     monkeypatch.setattr(claude_agent_sdk, "query", fake_query)
     r = asyncio.run(plan_llm.plan_call("anthropic:claude-haiku-5-5", "medium", 9000, "s", "u"))
-    assert seen["thinking"] == {"type": "adaptive"}
+    assert seen["thinking"] == {"type": "adaptive", "display": "summarized"}  # the thinking text, for live views
     assert r.stop_reason == "max_tokens" and r.usage.output_tokens == 9000
 
 

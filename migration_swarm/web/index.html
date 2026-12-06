@@ -98,6 +98,12 @@ td.why { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .st .lbl { font-size: 12px; font-weight: 600; } .st .lbl .mono { font-weight: 500; color: var(--muted); }
 .st pre { margin: 5px 0 0; font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; color: var(--muted); max-height: 260px; overflow: auto; background: var(--idle-bg); border-radius: 8px; padding: 8px 10px; }
 .st details summary { cursor: pointer; font-size: 11.5px; color: var(--faint); margin-top: 4px; }
+.prose { font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; margin: 4px 0 0; }
+.think { font-size: 13px; line-height: 1.55; white-space: pre-wrap; color: var(--muted); font-style: italic; margin: 4px 0 0; }
+.st.th::before { border-color: var(--warn); }
+.reply { margin-top: 12px; max-height: calc(100vh - 170px); overflow: auto; }
+.reply details, .st .prose + details { margin: 6px 0; }
+.st details summary { cursor: pointer; font-size: 12px; color: var(--faint); }
 .live { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; background: var(--idle-bg); border-radius: 10px; padding: 12px; margin-top: 12px; max-height: calc(100vh - 170px); overflow: auto; }
 .blink { display: inline-block; width: 7px; height: 13px; background: var(--accent); vertical-align: text-bottom; animation: pulse 1s infinite; }
 @media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -361,7 +367,7 @@ async function pollAgent() {
   let d; try { d = await (await fetch(`/api/agent?key=${encodeURIComponent(key)}&agent=${encodeURIComponent(w.agent)}&after=${w.offset}`)).json(); } catch { return; }
   if (w !== watching) return;
   w.error = d.error || null;  // e.g. a dashboard server older than this page: say so instead of "no transcript"
-  if (!d.error) { w.entries = w.entries.concat(d.entries || []); w.offset = d.offset; w.text = d.text; }
+  if (!d.error) { w.entries = w.entries.concat(d.entries || []); w.offset = d.offset; w.text = d.text; w.thinking = d.thinking; }
   if (!w.finished && !agentRuns().live.some(x => x.agent === w.agent)) w.finished = true;
   drawAgent();
 }
@@ -374,6 +380,20 @@ function summarizeCall(e) {
   if (e.name === "read_file") return `${a.path || ""}${a.start ? ` lines ${a.start}–${a.end || "end"}` : ""}`;
   return Object.keys(a).length ? JSON.stringify(a).slice(0, 120) : "";
 }
+
+// prose as text; fenced code (and a fence still being written) folded behind "code · N lines"
+function proseAndCode(text) {
+  const box = el("div");
+  text.split(/(```[^\n]*\n[\s\S]*?(?:```|$))/).forEach(part => {
+    if (!part) return;
+    if (part.startsWith("```")) {
+      const code = part.replace(/^```[^\n]*\n/, "").replace(/```$/, ""), n = code.trimEnd().split("\n").length;
+      const det = el("details"); det.append(el("summary", null, `code · ${n} lines`), el("pre", null, code)); box.append(det);
+    } else if (part.trim()) box.append(el("div", "prose", part.trim()));
+  });
+  return box;
+}
+function firstLine(t) { const l = (t || "").split("\n").find(x => x.trim()) || "(empty)"; return l.length > 110 ? l.slice(0, 110) + "…" : l; }
 
 function drawAgent() {
   const w = watching, body = document.getElementById("drawerBody");
@@ -389,7 +409,8 @@ function drawAgent() {
   if (w.entries.length) {
     const tl = el("div", "tl");
     for (const e of w.entries) {
-      if (e.type === "text") { const st = el("div", "st txt"); st.append(el("div", "lbl", "model"), el("pre", null, e.text)); tl.append(st); }
+      if (e.type === "thinking") { const st = el("div", "st th"); st.append(el("div", "lbl", "thinking"), el("div", "think", e.text)); tl.append(st); }
+      else if (e.type === "text") { const st = el("div", "st txt"); st.append(el("div", "lbl", "says"), proseAndCode(e.text)); tl.append(st); }
       else if (e.type === "tool_call") {
         const st = el("div", "st call"), lbl = el("div", "lbl", `→ ${e.name} `); lbl.append(el("span", "mono", summarizeCall(e)));
         const det = el("details"); det.append(el("summary", null, "arguments"), el("pre", null, JSON.stringify(e.args, null, 2)));
@@ -397,12 +418,16 @@ function drawAgent() {
       } else if (e.type === "tool_result") {
         const st = el("div", "st res"), txt = e.text || "";
         const ok = /all static checks pass|tests pass|^written$|^edited$|no problems/.test(txt) && !/REGRESSED|refused|TS\d{4}/.test(txt);
-        st.append(el("div", "lbl", ok ? "← ok" : "← result"), el("pre", null, txt)); tl.append(st);
+        const det = el("details"); det.append(el("summary", null, firstLine(txt)), el("pre", null, txt));
+        st.append(el("div", "lbl", ok ? "← ok" : "← result"), det); tl.append(st);
       }
     }
     body.append(tl);
-  } else if (w.text) {
-    const live = el("div", "live", w.text); if (!w.finished) live.append(el("span", "blink"));
+  } else if (w.text || w.thinking) {
+    const live = el("div", "reply");
+    if (w.thinking) { const st = el("div", "st th"); st.append(el("div", "lbl", "thinking"), el("div", "think", w.thinking)); live.append(st); }
+    if (w.text) { const st = el("div", "st txt"); st.append(el("div", "lbl", "says"), proseAndCode(w.text)); live.append(st); }
+    if (!w.finished) live.append(el("span", "blink"));
     body.append(live);
     requestAnimationFrame(() => { if (pinned || !w.finished) live.scrollTop = live.scrollHeight; });
   } else if (w.error) body.append(el("div", "empty", `The dashboard server could not load this transcript (${w.error}). If it was started before an update, restart \`migration-swarm web\`.`));

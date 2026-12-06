@@ -129,7 +129,7 @@ def unit_detail(d: Path, uid: str) -> dict | None:
 
 
 def agent_live(d: Path, agent: str, after: int) -> dict:
-    """An agent's live transcript: a worker's reply so far (text) and a tool agent's steps since byte `after`."""
+    """An agent's live transcript: a worker's reply and thinking so far, and a tool agent's steps since byte `after`."""
     name = live_name(agent)  # sanitized: stays inside the run's live/ folder
     live = d / "live"
     txt = live / f"{name}.txt"
@@ -147,7 +147,10 @@ def agent_live(d: Path, agent: str, after: int) -> dict:
                 except ValueError:
                     pass
     text = txt.read_text(errors="replace") if txt.exists() else None
-    return {"agent": agent, "text": text[-60000:] if text else text, "entries": entries, "offset": offset}
+    th = live / f"{name}.thinking.txt"
+    thinking = th.read_text(errors="replace")[-30000:] if th.exists() else None
+    return {"agent": agent, "text": text[-60000:] if text else text, "thinking": thinking, "entries": entries,
+            "offset": offset}
 
 
 class Handler(BaseHTTPRequestHandler):
