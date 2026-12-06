@@ -360,7 +360,8 @@ async function pollAgent() {
   const w = watching;
   let d; try { d = await (await fetch(`/api/agent?key=${encodeURIComponent(key)}&agent=${encodeURIComponent(w.agent)}&after=${w.offset}`)).json(); } catch { return; }
   if (w !== watching) return;
-  w.entries = w.entries.concat(d.entries || []); w.offset = d.offset; w.text = d.text;
+  w.error = d.error || null;  // e.g. a dashboard server older than this page: say so instead of "no transcript"
+  if (!d.error) { w.entries = w.entries.concat(d.entries || []); w.offset = d.offset; w.text = d.text; }
   if (!w.finished && !agentRuns().live.some(x => x.agent === w.agent)) w.finished = true;
   drawAgent();
 }
@@ -404,7 +405,8 @@ function drawAgent() {
     const live = el("div", "live", w.text); if (!w.finished) live.append(el("span", "blink"));
     body.append(live);
     requestAnimationFrame(() => { if (pinned || !w.finished) live.scrollTop = live.scrollHeight; });
-  } else body.append(el("div", "empty", w.finished ? "No transcript was recorded for this agent (runs from before live transcripts)." : "Waiting for the first output…"));
+  } else if (w.error) body.append(el("div", "empty", `The dashboard server could not load this transcript (${w.error}). If it was started before an update, restart \`migration-swarm web\`.`));
+  else body.append(el("div", "empty", w.finished ? "No transcript was recorded for this agent (runs from before live transcripts)." : "Waiting for the first output…"));
   if (pinned) scroller.scrollTop = scroller.scrollHeight;
 }
 
