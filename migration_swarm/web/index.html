@@ -101,7 +101,7 @@ td.why { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .prose { font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; margin: 4px 0 0; }
 .think { font-size: 13px; line-height: 1.55; white-space: pre-wrap; color: var(--muted); font-style: italic; margin: 4px 0 0; }
 .st.th::before { border-color: var(--warn); }
-.reply { margin-top: 12px; max-height: calc(100vh - 170px); overflow: auto; }
+.reply { margin-top: 12px; }
 .reply details, .st .prose + details { margin: 6px 0; }
 .st details summary { cursor: pointer; font-size: 12px; color: var(--faint); }
 .live { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; background: var(--idle-bg); border-radius: 10px; padding: 12px; margin-top: 12px; max-height: calc(100vh - 170px); overflow: auto; }
@@ -123,6 +123,28 @@ const ORDER = {failed: 0, pending: 1, degraded: 2, accepted: 3};
 let runs = [], key = location.hash.slice(1) || null, S = null, events = [], offset = 0, filter = "all", search = "";
 
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+// Patch `live`'s children to match `fresh`'s, reusing nodes by position. The views are rebuilt every second;
+// patching instead of replacing keeps what the reader is doing: open <details>, scroll positions, focus, text
+// selection, and clicks (a node replaced between mousedown and mouseup never gets the click).
+function morph(live, fresh) {
+  const a = live.childNodes, b = [...fresh.childNodes];
+  b.forEach((n, i) => {
+    const o = a[i];
+    if (!o) live.append(n);
+    else if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName) live.replaceChild(n, o);
+    else if (o.nodeType === 3) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; }
+    else patch(o, n);
+  });
+  while (a.length > b.length) live.lastChild.remove();
+}
+function patch(o, n) {
+  for (const {name} of [...o.attributes]) if (!n.hasAttribute(name) && name !== "open") o.removeAttribute(name);
+  for (const {name, value} of [...n.attributes]) if (o.getAttribute(name) !== value) o.setAttribute(name, value);
+  o.onclick = n.onclick; o.oninput = n.oninput;
+  if (o.nodeName === "INPUT" && o !== document.activeElement && o.value !== n.value) o.value = n.value;
+  morph(o, n);
+}
+
 function money(x) { return x == null ? "–" : "$" + Number(x).toFixed(2); }
 function dur(s) { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60), h = Math.floor(m / 60); return h ? `${h}h ${m % 60}m` : m ? `${m}m ${s % 60}s` : `${s}s`; }
 function clock(t) { return new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}); }
@@ -133,7 +155,7 @@ function running(st) { return st && st.phase && !["done", "declined", "setup_fai
 
 async function loadRuns() {
   try { runs = await (await fetch("/api/runs")).json(); } catch { return; }
-  const box = document.getElementById("runs"); box.replaceChildren();
+  const box = el("div");
   if (!runs.length) box.append(el("div", "empty", "No runs found yet."));
   for (const r of runs) {
     const it = el("div", "runitem" + (r.key === key ? " sel" : ""));
@@ -141,6 +163,7 @@ async function loadRuns() {
     const r2 = el("div", "r2"); r2.append(el("span", null, `${r.label} · ${r.run_id}`), el("span", null, money(r.spent_usd)));
     it.append(r1, r2); it.onclick = () => select(r.key); box.append(it);
   }
+  morph(document.getElementById("runs"), box);
   if (!key && runs.length) select(runs[0].key);
 }
 
@@ -170,24 +193,15 @@ async function tick() {
 
 function seenPhases() { const s = new Set(events.filter(e => e.kind === "phase").map(e => e.phase)); return s; }
 
-function render() {
-  // keep what the reader is doing across the 1 s redraw: typing in the filter, the feed's scroll position
-  const typing = document.activeElement && document.activeElement.matches(".tools input");
-  const feed = document.querySelector(".feed"), feedTop = feed ? feed.scrollTop : 0;
-  draw();
-  if (typing) { const n = document.querySelector(".tools input"); n.focus(); n.setSelectionRange(search.length, search.length); }
-  const f2 = document.querySelector(".feed"); if (f2) f2.scrollTop = feedTop;
-}
+function render() { const m = el("main"); draw(m); morph(document.getElementById("main"), m); }
 
-function draw() {
-  const m = document.getElementById("main"), st = S.status || {}, run = S.run || {}, cost = st.cost || {};
+function draw(m) {
+  const st = S.status || {}, run = S.run || {}, cost = st.cost || {};
   const units = S.units || {}, ids = Object.keys(units);
   const counts = {accepted: 0, degraded: 0, failed: 0, pending: 0};
   ids.forEach(u => counts[units[u].status] = (counts[units[u].status] || 0) + 1);
   const t0 = events.length ? events[0].t : null, tl = events.length ? events[events.length - 1].t : null;
   const elapsed = t0 ? ((running(st) ? Date.now() / 1000 : tl) - t0) : 0;
-  m.replaceChildren();
-
   const head = el("div", "head"), left = el("div");
   left.append(el("h1", null, (run.source_repo || "").split("/").pop() || run.run_id || "run"));
   left.append(el("div", "sub", `${run.migration || ""} · ${run.run_id || ""} · ${(st.cost && st.cost.calls) || 0} model calls`));
@@ -273,7 +287,7 @@ function filesPanel(units, counts) {
     b.onclick = () => { filter = f; render(); }; tools.append(b);
   }
   const inp = el("input"); inp.placeholder = "Filter files…"; inp.value = search;
-  inp.oninput = () => { search = inp.value; render(); };
+  inp.oninput = e => { search = e.target.value; render(); };  // e.target: the live input (handlers move to it)
   tools.append(inp); p.append(tools);
   const tb = el("table"), hr = el("tr");
   [["File", "38%"], ["Status", "13%"], ["Tries", "8%"], ["Model", "13%"], ["Last issue", "28%"]].forEach(([t, w]) => { const th = el("th", null, t); th.style.width = w; hr.append(th); });
@@ -338,6 +352,7 @@ function finalPanel(r) {
 
 async function openUnit(uid) {
   watching = null;
+  document.getElementById("drawer").scrollTop = 0;
   const d = await (await fetch(`/api/unit?key=${encodeURIComponent(key)}&uid=${encodeURIComponent(uid)}`)).json();
   const body = document.getElementById("drawerBody"); body.replaceChildren();
   body.append(el("h3", null, uid));
@@ -358,7 +373,9 @@ let watching = null;   // {agent, info, finished, offset, entries, text}
 
 function openAgent(a, finished) {
   watching = {agent: a.agent, info: a, finished, offset: 0, entries: [], text: null};
-  pollAgent(); document.getElementById("drawer").classList.add("open");
+  const d = document.getElementById("drawer");
+  document.getElementById("drawerBody").replaceChildren(); d.scrollTop = 0;
+  pollAgent(); d.classList.add("open");
 }
 
 async function pollAgent() {
@@ -367,7 +384,9 @@ async function pollAgent() {
   let d; try { d = await (await fetch(`/api/agent?key=${encodeURIComponent(key)}&agent=${encodeURIComponent(w.agent)}&after=${w.offset}`)).json(); } catch { return; }
   if (w !== watching) return;
   w.error = d.error || null;  // e.g. a dashboard server older than this page: say so instead of "no transcript"
-  if (!d.error) { w.entries = w.entries.concat(d.entries || []); w.offset = d.offset; w.text = d.text; w.thinking = d.thinking; }
+  // an agent id can run several times (the tail agent, then polish passes): keep this run's entries only
+  const from = w.info.t - 1, to = w.info.end ? w.info.end.t + 1 : Infinity;
+  if (!d.error) { w.entries = w.entries.concat((d.entries || []).filter(e => e.t == null || (e.t >= from && e.t <= to))); w.offset = d.offset; w.text = d.text; w.thinking = d.thinking; }
   if (!w.finished && !agentRuns().live.some(x => x.agent === w.agent)) w.finished = true;
   drawAgent();
 }
@@ -396,10 +415,11 @@ function proseAndCode(text) {
 function firstLine(t) { const l = (t || "").split("\n").find(x => x.trim()) || "(empty)"; return l.length > 110 ? l.slice(0, 110) + "…" : l; }
 
 function drawAgent() {
-  const w = watching, body = document.getElementById("drawerBody");
+  const w = watching, body = el("div");
   const scroller = document.getElementById("drawer");
-  const pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
-  body.replaceChildren();
+  // follow new output only while the reader is at the end (a running agent opens at its end)
+  const atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
+  const follow = !w.finished && (atEnd || !w.drawn);
   const a = w.info;
   body.append(el("h3", null, a.unit || a.agent));
   const sub = el("div", "sub");
@@ -429,10 +449,11 @@ function drawAgent() {
     if (w.text) { const st = el("div", "st txt"); st.append(el("div", "lbl", "says"), proseAndCode(w.text)); live.append(st); }
     if (!w.finished) live.append(el("span", "blink"));
     body.append(live);
-    requestAnimationFrame(() => { if (pinned || !w.finished) live.scrollTop = live.scrollHeight; });
   } else if (w.error) body.append(el("div", "empty", `The dashboard server could not load this transcript (${w.error}). If it was started before an update, restart \`migration-swarm web\`.`));
   else body.append(el("div", "empty", w.finished ? "No transcript was recorded for this agent (runs from before live transcripts)." : "Waiting for the first output…"));
-  if (pinned) scroller.scrollTop = scroller.scrollHeight;
+  morph(document.getElementById("drawerBody"), body);
+  w.drawn = true;
+  if (follow) scroller.scrollTop = scroller.scrollHeight;
 }
 
 function closeDrawer() { watching = null; document.getElementById("drawer").classList.remove("open"); }
