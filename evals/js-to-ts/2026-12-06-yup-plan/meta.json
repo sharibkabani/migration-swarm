@@ -1,0 +1,16 @@
+{
+ "date": "2026-12-06",
+ "systems": [
+  "swarm"
+ ],
+ "repos": [
+  "yup"
+ ],
+ "runs": 1,
+ "budget": 2.5,
+ "manifest": "benchmarks/js_to_ts/manifest.yaml",
+ "llm_backend": "plan",
+ "llm_backend_by_system": {
+  "swarm": "plan"
+ }
+}
