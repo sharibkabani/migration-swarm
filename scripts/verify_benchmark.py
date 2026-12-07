@@ -53,6 +53,11 @@ def summarize(runner: str, out: str) -> dict:
             total, failed, pending = m[-1]
             s = {"total": int(total), "failed": int(failed), "skipped": int(pending or 0)}
             s["passed"] = s["total"] - s["failed"] - s["skipped"]
+    elif runner == "pytest":
+        m = re.findall(r"^=+ (.*?) in [\d.]+s(?: \([^)]*\))? =+$", out, re.M)
+        if m:
+            for n, k in re.findall(r"(\d+) (passed|failed|skipped|xfailed|xpassed|errors?|deselected)", m[-1]):
+                s["errors" if k.startswith("error") else k] = int(n)
     return s
 
 
@@ -74,6 +79,9 @@ def verify(repo: dict, runs: int, logdir: Path) -> dict:
         shutil.rmtree(work)
     git("clone", "-q", "--no-hardlinks", "--no-checkout", str(clone), str(work))
     git("checkout", "-q", "--detach", repo["pre_migration_sha"], cwd=work)
+    if fx := repo.get("fixtures_from"):  # test fixtures whose pinned source is gone, taken from a later commit
+        arc = subprocess.run(["git", "archive", fx["sha"], *fx["paths"]], cwd=work, check=True, capture_output=True)
+        subprocess.run(["tar", "-x", "-C", str(work)], input=arc.stdout, check=True)
 
     inst = sandbox.run(work, repo["image"], repo["install"], network=True, timeout_s=2400)
     (logdir / f"{name}.install.log").write_text(inst.output)

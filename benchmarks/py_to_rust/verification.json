@@ -1,0 +1,299 @@
+{
+  "manifest": "benchmarks/py_to_rust/manifest.yaml",
+  "repos": {
+    "jellyfish": {
+      "name": "jellyfish",
+      "url": "https://github.com/jamesturk/jellyfish",
+      "pre_migration_sha": "baa16fda91d4943a4e0f93a3b802d61fd24dc9ca",
+      "pre_migration_sha_exists": true,
+      "pre_migration_sha_date": "2023-03-25",
+      "ground_truth_sha_exists": true,
+      "ground_truth_sha_date": "2023-06-21",
+      "install": {
+        "ok": true,
+        "exit_code": 0,
+        "seconds": 5.9
+      },
+      "test_runs": [
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 2.0,
+          "counts": {
+            "passed": 167,
+            "deselected": 168
+          }
+        },
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 1.4,
+          "counts": {
+            "passed": 167,
+            "deselected": 168
+          }
+        }
+      ],
+      "stable": true,
+      "verdict": "PASS",
+      "verified_at": "2026-12-07T04:33:07+00:00"
+    },
+    "inflection": {
+      "name": "inflection",
+      "url": "https://github.com/jpvanhal/inflection",
+      "pre_migration_sha": "b00d4d348b32ef5823221b20ee4cbd1d2d924462",
+      "pre_migration_sha_exists": true,
+      "pre_migration_sha_date": "2020-08-22",
+      "install": {
+        "ok": true,
+        "exit_code": 0,
+        "seconds": 3.6
+      },
+      "test_runs": [
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 1.0,
+          "counts": {
+            "passed": 455
+          }
+        },
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 0.9,
+          "counts": {
+            "passed": 455
+          }
+        }
+      ],
+      "stable": true,
+      "verdict": "PASS",
+      "verified_at": "2026-12-07T04:33:12+00:00"
+    },
+    "isodate": {
+      "name": "isodate",
+      "url": "https://github.com/gweis/isodate",
+      "pre_migration_sha": "4408b60fecfc682a021047b3e5d9095a8face012",
+      "pre_migration_sha_exists": true,
+      "pre_migration_sha_date": "2024-10-09",
+      "install": {
+        "ok": true,
+        "exit_code": 0,
+        "seconds": 6.3
+      },
+      "test_runs": [
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 1.1,
+          "counts": {
+            "passed": 280
+          }
+        },
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 0.9,
+          "counts": {
+            "passed": 280
+          }
+        }
+      ],
+      "stable": true,
+      "verdict": "PASS",
+      "verified_at": "2026-12-07T04:34:30+00:00"
+    },
+    "tomli": {
+      "name": "tomli",
+      "url": "https://github.com/hukkin/tomli",
+      "pre_migration_sha": "d326dd59d8e10d621cba4de3ee110a7db6324ddd",
+      "pre_migration_sha_exists": true,
+      "pre_migration_sha_date": "2026-10-07",
+      "install": {
+        "ok": true,
+        "exit_code": 0,
+        "seconds": 3.0
+      },
+      "test_runs": [
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 1.1,
+          "counts": {
+            "passed": 17,
+            "skipped": 1
+          }
+        },
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 1.1,
+          "counts": {
+            "passed": 17,
+            "skipped": 1
+          }
+        }
+      ],
+      "stable": true,
+      "verdict": "PASS",
+      "verified_at": "2026-12-07T04:33:23+00:00"
+    },
+    "semver": {
+      "name": "semver",
+      "url": "https://github.com/python-semver/python-semver",
+      "pre_migration_sha": "d52fffb5b601075205cfd14bf75a55b9483f75aa",
+      "pre_migration_sha_exists": true,
+      "pre_migration_sha_date": "2026-11-15",
+      "install": {
+        "ok": true,
+        "exit_code": 0,
+        "seconds": 3.0
+      },
+      "test_runs": [
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 1.1,
+          "counts": {
+            "passed": 536,
+            "skipped": 1
+          }
+        },
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 1.2,
+          "counts": {
+            "passed": 536,
+            "skipped": 1
+          }
+        }
+      ],
+      "stable": true,
+      "verdict": "PASS",
+      "verified_at": "2026-12-07T04:33:28+00:00"
+    },
+    "jmespath": {
+      "name": "jmespath",
+      "url": "https://github.com/jmespath/jmespath.py",
+      "pre_migration_sha": "6ff419a8b171d055a9bfc6904605bceb8b7a80ef",
+      "pre_migration_sha_exists": true,
+      "pre_migration_sha_date": "2026-01-22",
+      "install": {
+        "ok": true,
+        "exit_code": 0,
+        "seconds": 3.8
+      },
+      "test_runs": [
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 1.4,
+          "counts": {
+            "passed": 991,
+            "skipped": 1
+          }
+        },
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 1.2,
+          "counts": {
+            "passed": 991,
+            "skipped": 1
+          }
+        }
+      ],
+      "stable": true,
+      "verdict": "PASS",
+      "verified_at": "2026-12-07T04:33:35+00:00"
+    },
+    "sortedcontainers": {
+      "name": "sortedcontainers",
+      "url": "https://github.com/grantjenks/python-sortedcontainers",
+      "pre_migration_sha": "a1f52d6713dd2c2713a881d4f4d86ed68ff71cab",
+      "pre_migration_sha_exists": true,
+      "pre_migration_sha_date": "2021-05-16",
+      "install": {
+        "ok": true,
+        "exit_code": 0,
+        "seconds": 3.6
+      },
+      "test_runs": [
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 2.9,
+          "counts": {
+            "passed": 297
+          }
+        },
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 2.8,
+          "counts": {
+            "passed": 297
+          }
+        }
+      ],
+      "stable": true,
+      "verdict": "PASS",
+      "verified_at": "2026-12-07T04:33:44+00:00"
+    },
+    "sqlparse": {
+      "name": "sqlparse",
+      "url": "https://github.com/andialbrecht/sqlparse",
+      "pre_migration_sha": "09dbe1eec31ed1b3cd05366748865f11ba427d32",
+      "pre_migration_sha_exists": true,
+      "pre_migration_sha_date": "2026-11-01",
+      "install": {
+        "ok": true,
+        "exit_code": 0,
+        "seconds": 3.1
+      },
+      "test_runs": [
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 2.2,
+          "counts": {
+            "passed": 537,
+            "xfailed": 2,
+            "xpassed": 1
+          }
+        },
+        {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "seconds": 2.0,
+          "counts": {
+            "passed": 537,
+            "xfailed": 2,
+            "xpassed": 1
+          }
+        }
+      ],
+      "stable": true,
+      "verdict": "PASS",
+      "verified_at": "2026-12-07T04:33:52+00:00"
+    }
+  }
+}
