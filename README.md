@@ -66,7 +66,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the technical design (sec
   (`tools/node/gtcompare.mjs`), `ts-migrate` baseline, and containerized Claude Code baselines.
 - **Interactive TUI, providers, & Claude Code integration** — Rich/questionary interactive wizard
   with natural-language request routing and pre-spend plan approval, `--backend plan` support for
-  Claude Pro/Max plan logins (with rate-limit pause/resume), multi-provider wiring (Claude, Gemini,
+  Claude Pro/Max plan logins (with rate-limit pause/resume), multi-provider wiring (Claude, Gemini, OpenRouter,
   OpenAI — Gemini and OpenAI are wired but not yet benchmarked), `uv`/`pip` packaging, stdio MCP
   server (`migration-swarm mcp`), and Claude Code plugin/skill (`.claude-plugin/`).
 - **Test coverage** — 390 non-Docker tests, most of them 329 real model replies replayed through the parser

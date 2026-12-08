@@ -18,6 +18,11 @@ provider_models:
     escalation: openai:gpt-6.2-sol
     steward: openai:gpt-6.2-sol
     planner: openai:gpt-6.2-sol
+  openrouter:   # OPENROUTER_API_KEY. Model names are OpenRouter slugs; one key for both vendors.
+    worker: openrouter:anthropic/claude-haiku-5.5
+    escalation: openrouter:openai/gpt-6.2-sol
+    steward: openrouter:openai/gpt-6.2-sol
+    planner: openrouter:openai/gpt-6.2-sol
 effort:            # per role: Claude output_config.effort, OpenAI reasoning_effort, Gemini thinking_level
   worker: low       # most worker edits are annotations; medium spent ~15k thinking tokens per call
   escalation: medium
@@ -98,6 +103,20 @@ prices:
     output: 10.00
     cache_read: 0.10
     long_context: {over_prompt_tokens: 272000, input: 4.00, output: 15.00, cache_read: 0.20}
+  # OpenRouter, from https://openrouter.ai/api/v1/models (read 2026-12-08): the vendors' list prices, keyed by slug.
+  anthropic/claude-haiku-5.5:
+    input: 0.10
+    output: 0.50
+    cache_write_5m: 0.125
+    cache_write_1h: 0.20
+    cache_read: 0.01
+    long_context: {over_prompt_tokens: 100000, input: 0.50, output: 2.50, cache_write_5m: 0.625, cache_write_1h: 1.00, cache_read: 0.05}
+  openai/gpt-6.2-sol:   # OpenRouter bills cache writes for OpenAI models at 1.25x input
+    input: 2.00
+    output: 10.00
+    cache_write_5m: 2.50
+    cache_read: 0.10
+    long_context: {over_prompt_tokens: 272000, input: 4.00, output: 15.00, cache_write_5m: 5.00, cache_read: 0.20}
   gpt-6-luna:
     input: 0.10
     output: 0.50

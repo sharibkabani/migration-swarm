@@ -24,7 +24,10 @@ def test_provider_profiles():
     assert g["models"]["worker"] == "google_genai:gemini-3.8-flash"
     o = config.load(provider="openai", models={"escalation": "openai:gpt-6.2-astra"})
     assert o["models"]["worker"] == "openai:gpt-6-luna" and o["models"]["escalation"] == "openai:gpt-6.2-astra"
-    for cfg in (g, o):
+    r = config.load(provider="openrouter")
+    assert r["models"]["worker"] == "openrouter:anthropic/claude-haiku-5.5"
+    assert r["models"]["escalation"] == "openrouter:openai/gpt-6.2-sol"
+    for cfg in (g, o, r):
         for m in cfg["models"].values():
             assert m.split(":", 1)[1] in cfg["prices"] or m.endswith("astra")
 

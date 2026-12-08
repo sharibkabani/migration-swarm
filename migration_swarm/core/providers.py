@@ -1,9 +1,11 @@
-"""LLM providers. Model ids are `<prefix>:<name>` (anthropic: / google_genai: / openai:), as in LangChain.
+"""LLM providers. Model ids are `<prefix>:<name>` (anthropic: / google_genai: / openai: / openrouter:), as in LangChain.
 
 Each provider maps the role's `effort` onto its own reasoning control and reads its key from the env:
   claude   ANTHROPIC_API_KEY (or llm_backend: plan, the Claude Agent SDK on a Claude plan login)
   gemini   GOOGLE_API_KEY or GEMINI_API_KEY
   openai   OPENAI_API_KEY
+  openrouter  OPENROUTER_API_KEY; names are OpenRouter slugs (`openrouter:anthropic/claude-haiku-5.5`), so one
+              key mixes vendors. OpenAI-compatible API: effort goes out as reasoning_effort.
 """
 
 from __future__ import annotations
@@ -37,7 +39,11 @@ PROVIDERS = {
     "openai": Provider("openai", "OpenAI", "openai", ("OPENAI_API_KEY",),
                        "https://platform.openai.com/api-keys",
                        "GPT-6 Luna workers, GPT-6.2 Sol for escalation."),
+    "openrouter": Provider("openrouter", "OpenRouter", "openrouter", ("OPENROUTER_API_KEY",),
+                           "https://openrouter.ai/settings/keys",
+                           "Claude Haiku 5.5 workers, GPT-6.2 Sol for escalation, with one key."),
 }
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 
 def prefix_of(model: str) -> str:
@@ -56,6 +62,11 @@ def chat_model(model: str, effort: str, max_tokens: int, max_retries: int) -> Ba
         from langchain_openai import ChatOpenAI
         return ChatOpenAI(model=name, max_tokens=max_tokens, max_retries=max_retries, streaming=True,
                           stream_usage=True, reasoning_effort=effort)
+    if prefix == "openrouter":
+        from langchain_openai import ChatOpenAI
+        return ChatOpenAI(model=name, base_url=OPENROUTER_URL, api_key=PROVIDERS["openrouter"].key(),
+                          max_tokens=max_tokens, max_retries=max_retries, streaming=True, stream_usage=True,
+                          reasoning_effort=effort)
     if prefix == "google_genai":
         from langchain_google_genai import ChatGoogleGenerativeAI
         key = PROVIDERS["gemini"].key()
@@ -65,4 +76,7 @@ def chat_model(model: str, effort: str, max_tokens: int, max_retries: int) -> Ba
 
 
 def supports_cache_control(model: str) -> bool:
-    return prefix_of(model) == "anthropic"
+    """Explicit cache breakpoints: Anthropic models, directly or through OpenRouter (which passes block-level
+    `cache_control` on). OpenAI and Gemini cache prefixes on their own."""
+    name = model.split(":", 1)[-1]
+    return prefix_of(model) == "anthropic" or (prefix_of(model) == "openrouter" and name.startswith("anthropic/"))
