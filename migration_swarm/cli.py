@@ -83,11 +83,13 @@ def run(
     pack = migrations.load(migration)
     cfg = config_mod.load(config, budget_usd=budget, concurrency=concurrency, llm_backend=backend, provider=provider,
                           goal=goal, source_ext=list(source_ext) if source_ext else None, target_ext=target_ext)
+    fixtures = None
     if manifest and name:
         e = _manifest_entry(manifest, name)
         repo_path = repo_path if repo_path != "-" else e["url"]
         spec = RepoSpec(e["image"], e["install"], e["test"], e["test_runner"], e["source_dirs"], e.get("test_paths", []))
         ref = ref or e["pre_migration_sha"]
+        fixtures = e.get("fixtures_from")
     else:
         local = Path(repo_path)
         spec = pack.detect_repo_spec(local, source_dir) if local.exists() else None
@@ -104,7 +106,7 @@ def run(
         typer.echo(f"{' or '.join(prov.env_keys)} is not set (env var or .env)."
                    + (" Or use --backend plan to run on your Claude plan." if prov.name == "claude" else ""), err=True)
         raise typer.Exit(2)
-    ctx = runs.create(repo_path, migration, spec, cfg, run_id=run_id, ref=ref)
+    ctx = runs.create(repo_path, migration, spec, cfg, run_id=run_id, ref=ref, fixtures=fixtures)
     typer.echo(f"run id: {ctx.run_id}  (dir: {ctx.run_dir})")
     if plan_only:
         _plan_only(ctx, pack)

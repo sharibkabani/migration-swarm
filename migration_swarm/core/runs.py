@@ -24,7 +24,9 @@ def new_run_id() -> str:
 
 
 def create(source_repo: str, migration: str, repo: RepoSpec, cfg: dict, run_id: str | None = None,
-           ref: str | None = None, base: Path | None = None) -> RunContext:
+           ref: str | None = None, base: Path | None = None, fixtures: dict | None = None) -> RunContext:
+    """fixtures: a benchmark manifest's `fixtures_from` ({sha, paths}): test data whose pinned source is gone,
+    restored from a later commit of the same repo and committed before anything else runs."""
     run_id = run_id or new_run_id()
     run_dir = (base or RUNS_DIR) / run_id
     run_dir.mkdir(parents=True, exist_ok=False)
@@ -35,6 +37,14 @@ def create(source_repo: str, migration: str, repo: RepoSpec, cfg: dict, run_id: 
     subprocess.run(["git", "checkout", "-q", "-b", f"migration-swarm/{run_id}"], cwd=work, check=True)
     for k, v in (("user.name", "migration-swarm"), ("user.email", "migration-swarm@localhost")):
         subprocess.run(["git", "config", k, v], cwd=work, check=True)
+    if fixtures:
+        arc = subprocess.run(["git", "archive", fixtures["sha"], *fixtures["paths"]], cwd=work, check=True,
+                             capture_output=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(work)], input=arc, check=True)
+        # a path that was a submodule is a gitlink in the index: drop it so the restored files can be added
+        subprocess.run(["git", "rm", "-r", "-q", "--cached", "--ignore-unmatch", *fixtures["paths"]], cwd=work, check=True)
+        subprocess.run(["git", "add", "-A", *fixtures["paths"]], cwd=work, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", f"test fixtures from {fixtures['sha'][:12]}"], cwd=work, check=True)
     meter = CostMeter(cfg["budget_usd"], cfg["prices"], cfg.get("per_file_token_cap"))
     ctx = RunContext(run_id, migration, run_dir, work, source_repo, repo, cfg, meter)
     ctx.save_meta()

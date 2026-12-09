@@ -54,7 +54,7 @@ def swarm_system(concurrency: int):
             resume = True
         else:
             ctx = runs.create(str(clone_src), pack.NAME, spec, c, run_id="swarm", ref=entry["pre_migration_sha"],
-                              base=run_dir)
+                              base=run_dir, fixtures=entry.get("fixtures_from"))
             resume = False
         ctx.llm = LLM(ctx.cfg, ctx.meter, ctx.run_id, ctx.migration, log=ctx.log, emit=ctx.emit)
         start = time.monotonic() - before

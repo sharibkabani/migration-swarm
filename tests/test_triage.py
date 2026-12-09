@@ -137,3 +137,39 @@ def test_a_hard_unit_the_lead_fails_goes_to_the_tail_agent_not_a_worker(tmp_path
     agents = [o for o in order if o[0] == "agent"]
     assert agents[0] == ("agent", ("core.js",)) and ("agent", ("core.js",)) in agents[1:]   # lead, then tail agent
     assert units["core.js"]["status"] == "failed" and units["core.js"]["attempts"] == 1   # the tail agent's
+
+
+def test_a_failed_triage_call_skips_triage_instead_of_ending_the_run(tmp_path):
+    """An API error that outlives the SDK's retries in an optional step (triage here; contract, steward and replan
+    the same way) is logged and skipped; before, it ended the run (inflection, 2026-12-08)."""
+    done = []
+
+    class FakeLLM:
+        backend = "plan"
+
+        def model_for(self, role):
+            return f"fake:{role}"
+
+        async def complete(self, role, system, user, *, key, model_role=None, **_):
+            if key == "__triage__":
+                raise RuntimeError("400 invalid_request_error")
+            done.append(key)
+            return types.SimpleNamespace(text="", stop_reason="end_turn", cost_usd=0.0, model="fake",
+                                         usage=types.SimpleNamespace(prompt_tokens=1, output_tokens=1))
+
+    rd = tmp_path / "run"
+    rd.mkdir()
+    cfg = config.load(budget_usd=1.0, concurrency=1)
+    ctx = RunContext("tri", "js-to-ts", rd, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
+                     cfg, CostMeter(1.0, cfg["prices"]))
+    ctx.llm = FakeLLM()
+    pack = types.SimpleNamespace(
+        DESCRIPTION="X -> Y", ESCAPE_KEYS=[], finalize=lambda _c, _s: {}, setup=lambda _c: {},
+        analyze=lambda _c: {"files": ["a.js"], "edges": {"a.js": []}, "loc": {"a.js": 1}, "total_loc": 1, "cycles": []},
+        triage_context=lambda c, s, uf: "### a.js",
+        worker_prompt=lambda *a: ("sys", "user"),
+        parse_worker_output=lambda text, exp, prev, outcomes=None: ({"a.ts": "x"}, [], []),
+        judge=lambda c, s, uf, cands, acc, layer: {u: {"accepted": True, "reasons": [], "escapes": {}} for u in cands})
+    asyncio.run(graph.execute(ctx, pack))
+    assert done == ["a.js"]
+    assert "triage: model call failed" in (rd / "run.log").read_text()

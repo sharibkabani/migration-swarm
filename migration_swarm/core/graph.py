@@ -345,6 +345,9 @@ def build(ctx: RunContext, pack) -> StateGraph:
                     ctx.log(f"budget: {e}")
                     ctx.emit("agent_done", agent="__steward__", unit="shared types", error="budget")
                     return log, "plan_limit" if isinstance(e, PlanLimitReached) else "budget"
+                except Exception as e:  # an API failure after retries: give up on these requests, keep the run
+                    reasons = [f"model call failed: {type(e).__name__}: {e}"[:300]]
+                    continue
                 async with judge_lock:
                     reasons = await asyncio.to_thread(pack.apply_steward, ctx, setup, r.text)
                 log.append({"for": uid, "attempt": n, "requests": len(reqs), "rejected": reasons})
@@ -377,6 +380,9 @@ def build(ctx: RunContext, pack) -> StateGraph:
             except BudgetExceeded as e:
                 ctx.emit("agent_done", agent="__contract__", unit="shared contract", error="budget")
                 return {"stop_reason": "plan_limit" if isinstance(e, PlanLimitReached) else "budget"}
+            except Exception as e:  # optional step: an API failure after retries must not end the run
+                reasons = [f"model call failed: {type(e).__name__}: {e}"[:300]]
+                break
             reasons = await asyncio.to_thread(pack.apply_contract, ctx, setup, r.text)
             if not reasons:
                 break
@@ -404,6 +410,10 @@ def build(ctx: RunContext, pack) -> StateGraph:
         except BudgetExceeded as e:
             ctx.emit("agent_done", agent="__triage__", unit="triage", error="budget")
             return {"stop_reason": "plan_limit" if isinstance(e, PlanLimitReached) else "budget"}
+        except Exception as e:  # optional step: an API failure after retries must not end the run
+            ctx.log(f"triage: model call failed ({type(e).__name__}: {str(e)[:200]}); workers start without guidance")
+            ctx.emit("agent_done", agent="__triage__", unit="triage", error="llm_error")
+            return {}
         b = parse_brief(r.text, set(unit_files), max_hard)
         ctx.emit("agent_done", agent="__triage__", unit="triage", cost_usd=r.cost_usd, error=None if b else "unparseable")
         if not b:
@@ -483,6 +493,9 @@ def build(ctx: RunContext, pack) -> StateGraph:
                                        view, key="__replan__")
         except BudgetExceeded as e:
             return {"stop_reason": "plan_limit" if isinstance(e, PlanLimitReached) else "budget"}
+        except Exception as e:  # an API failure after retries: keep the result
+            ctx.log(f"replan: model call failed ({type(e).__name__}); keeping the result")
+            return {"replans": done + 1}
         new = parse_brief(r.text, set(state["unit_files"]), max_hard)
         if new is None:
             ctx.log("replan: reply was not a usable plan; keeping the result")
