@@ -1,4 +1,14 @@
-# Plan: `py-to-rust` pack (Phase 0, for approval before pack code)
+# Plan: `py-to-rust` pack
+
+**Status (2026-12-08):** the pack is built (`migration_swarm/migrations/py_to_rust/`): analyzer, setup (toolchain
+image with Rust 1.99, crate skeleton with PyO3 0.30.1, baseline, gate, original API), judge (cargo build, API
+parity, escape scan, tests with bisection, protected files), workers and contract prompts, tail-agent tools,
+finalize. Tests: `tests/test_py_to_rust_e2e.py` runs the whole graph with a mocked model on
+`tests/fixtures/pyrepo` (3 modules, shared mutable state, a Python exception raised from Rust, a cross-module Rust
+call), including a worker rejected for `py.run` and a tail agent finishing a unit through the real tools. Dry run on
+inflection (no model): baseline 455/455, gate ok, 15 API names recorded. Not yet run with a real model. Decisions
+below were taken at their recommended defaults. Eval harness hooks and jellyfish's `fixtures_from` in run setup are
+still to do.
 
 Goal: move a pure-Python library's logic into Rust **in place**. Each Python module becomes a Rust module in one
 PyO3 extension crate, and the `.py` file shrinks to a shim that re-exports it. The package's import path and

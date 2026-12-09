@@ -135,11 +135,16 @@ escape_budgets:
   as_cast: 5
   runtime_removed_tokens: 0   # tokens of the original's compiled JS that are missing/altered
   runtime_added_tokens: 40    # e.g. a small narrowing guard
+  # py-to-rust (py_eval and unsafe are rejecting whatever the budget)
+  py_logic_kept: 0    # Python statements left in a shim beyond imports, re-exports, __all__, docstrings, exception classes
+  py_callback: 0      # Rust calling into project Python (stdlib types and exception classes are sanctioned)
+  unwrap: 3           # .unwrap()/.expect()/panic! outside one-time constant setup
+  lint_allow: 0
 # Budgets lifted for the final "degraded" attempt: a list = unlimited, or a dict of per-file ceilings
 # ({as_cast: 15, ...}); @ts-ignore/@ts-nocheck never are. Unlimited by default, with the polish pass tightening
 # degraded files afterwards. Measured on cheerio (free, Claude plan, 2026-12-01): unlimited = full success, $0.82,
 # 5 degraded files, 94 casts/kLOC; ceilings {any: 2, as: 15, !: 10} = 11/13 files, $1.90, 0 degraded, 19 casts/kLOC.
-degraded_lifts: [explicit_any, as_cast, non_null_assertion, as_unknown_as]
+degraded_lifts: [explicit_any, as_cast, non_null_assertion, as_unknown_as, py_logic_kept, py_callback, unwrap]
 
 js_to_ts:
   infer_from_usage: true  # Set false to benchmark retries without compiler-assisted drafts.

@@ -49,3 +49,4 @@ include = ["migration_swarm", "tests", "README.md", "pyproject.toml"]
 [tool.pytest.ini_options]
 markers = ["docker: needs a local Docker daemon"]
 testpaths = ["tests"]
+norecursedirs = ["tests/fixtures"]  # fixture repos carry their own test suites

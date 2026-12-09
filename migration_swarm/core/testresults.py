@@ -1,4 +1,5 @@
-"""Parse JS test-runner console output into counts and failing test names (best effort)."""
+"""Parse test-runner console output (jest, mocha, jasmine, node --test, pytest) into counts and failing test names
+(best effort)."""
 
 from __future__ import annotations
 
@@ -64,6 +65,13 @@ def parse(runner: str, output: str, exit_ok: bool, seconds: float = 0.0) -> Test
             if m:
                 setattr(r, k, int(m[-1]))
         r.failing = sorted(set(re.findall(r"^\s*not ok \d+ - (.+)$", out, re.M)))
+    elif runner == "pytest":  # the final "== 3 failed, 10 passed, 1 skipped in 0.5s ==" line; names need -rfE
+        # "== 1 failed, 3 passed in 0.5s ==", or with -q the same line without the borders
+        m = re.findall(r"^=* ?((?:\d+ \w+(?:, )?)+) in [\d.]+s(?: \([^)]*\))?(?: =+)?$", out, re.M)
+        counts = dict((k, int(n)) for n, k in re.findall(r"(\d+) (passed|failed|skipped|errors?)", m[-1])) if m else {}
+        r.passed, r.failed, r.skipped = counts.get("passed", 0), counts.get("failed", 0), counts.get("skipped", 0)
+        r.suite_errors = counts.get("error", 0) + counts.get("errors", 0)  # collection errors (import failures)
+        r.failing = sorted(set(re.findall(r"^(?:FAILED|ERROR) (\S+)", out, re.M)))
     else:
         r.passed = 1 if exit_ok else 0
         r.failed = 0 if exit_ok else 1

@@ -15,7 +15,8 @@ from pathlib import Path
 
 from migration_swarm.core import integrity, sandbox
 from migration_swarm.core.context import RunContext
-from migration_swarm.migrations.js_to_ts import testresults, tools
+from migration_swarm.core import testresults
+from migration_swarm.migrations.js_to_ts import tools
 from migration_swarm.migrations.js_to_ts.analyzer import DEFAULT_TEST_RE, Analysis, ensure_installed
 
 TS_VERSION = "6.0.3"

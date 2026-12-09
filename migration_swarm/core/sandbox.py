@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-CACHE_VOLUME = "msw-pkg-cache"  # shared npm/yarn/pip download cache; never mounted on the host
+CACHE_VOLUME = "msw-pkg-cache"  # shared npm/yarn/pip/cargo download cache; never mounted on the host
 CONTAINER_UID = "1000:1000"  # the `node` user in official node images; a bare uid elsewhere (HOME is /tmp/home)
 
 
@@ -42,7 +42,7 @@ def ensure_cache_volume() -> None:
     subprocess.run(["docker", "volume", "create", CACHE_VOLUME], check=True, capture_output=True)
     subprocess.run(
         ["docker", "run", "--rm", "-v", f"{CACHE_VOLUME}:/cache", "alpine:3.20",
-         "sh", "-c", f"mkdir -p /cache/npm /cache/yarn /cache/pip && chown -R {CONTAINER_UID} /cache"],
+         "sh", "-c", f"mkdir -p /cache/npm /cache/yarn /cache/pip /cache/cargo && chown -R {CONTAINER_UID} /cache"],
         check=True, capture_output=True,
     )
 

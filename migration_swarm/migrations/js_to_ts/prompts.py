@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 
+from migration_swarm.core.edits import EDIT, MARKER, apply_edits, parse_reply  # noqa: F401  (re-exported)
+
 MODULE_RULES = {
     "cjs": """This package is CommonJS and must stay CommonJS at runtime. Convert module syntax so the emitted JavaScript is identical:
 - `const x = require('./x')` -> `import x = require('./x')` (also for npm packages and node builtins).
@@ -189,113 +191,15 @@ def steward_messages(*, path: str, current: str | None, requests: list[dict], re
 
 BLOCK = re.compile(r"```(ts|typescript|json)[ \t]*\n(.*?)\n```", re.S)
 HEADER = re.compile(r"^\s*//\s*file:\s*(\S+)\s*\n")
-
-
-EDIT = re.compile(r"^<<<<<<< SEARCH[ \t]+(\S+)[ \t]*\n(.*?)^=======[ \t]*\n(.*?)^>>>>>>> REPLACE[ \t]*$", re.S | re.M)
-
-
-def _fuzzy_span(text: str, search: str) -> tuple[int, int] | None:
-    """Unique run of whole lines equal to `search` ignoring each line's leading/trailing whitespace -> char span."""
-    want = [ln.strip() for ln in search.strip("\n").split("\n")]
-    lines = text.split("\n")
-    starts = [0]
-    for ln in lines:
-        starts.append(starts[-1] + len(ln) + 1)
-    hits = [i for i in range(len(lines) - len(want) + 1) if [ln.strip() for ln in lines[i:i + len(want)]] == want]
-    if len(hits) != 1:
-        return None
-    i = hits[0]
-    return starts[i], starts[i + len(want)] - 1
-
-
-MARKER = re.compile(r"^(<<<<<<< |=======[ \t]*$|>>>>>>> )", re.M)
-
-
-def apply_edits(text: str, previous: dict[str, str], problems: list[str]) -> dict[str, str]:
-    """Apply SEARCH/REPLACE blocks to the previous attempt (exact match, else a unique whitespace-insensitive
-    line match). Edits that don't apply are reported; a file keeps the edits that did apply and is judged as is,
-    and is dropped only if none of its edits applied."""
-    out = dict(previous)
-    failed: set[str] = set()
-    applied: set[str] = set()
-    for n, (path, search, replace) in enumerate(EDIT.findall(text), 1):
-        if MARKER.search(search) or MARKER.search(replace):  # e.g. two ======= lines: the rest would land in the file
-            problems.append(f"edit {n} for `{path}` is malformed (a SEARCH/REPLACE block must have exactly one "
-                            "`=======` line); it was not applied")
-            failed.add(path)
-            continue
-        if path not in out:
-            problems.append(f"edit {n}: `{path}` is not one of your files ({', '.join(out)})")
-            continue
-        hits = out[path].count(search) if search.strip() else 0
-        if hits == 1:
-            out[path] = out[path].replace(search, replace, 1)
-        elif hits == 0 and search.strip() and (span := _fuzzy_span(out[path], search)):
-            out[path] = out[path][:span[0]] + replace.rstrip("\n") + out[path][span[1]:]
-        else:
-            what = "is empty" if not search.strip() else "was not found in" if hits == 0 else f"matches {hits} places in"
-            problems.append(f"edit {n} for `{path}`: the SEARCH text {what} your previous attempt, so it was not "
-                            f"applied (first line: `{search.splitlines()[0][:100] if search.strip() else ''}`)")
-            failed.add(path)
-            continue
-        applied.add(path)
-    return {p: c for p, c in out.items() if p not in failed - applied}
+LANGS = {"ts": ".ts", "typescript": ".ts"}
 
 
 def parse_worker_output(text: str, expected: list[str], previous: dict[str, str] | None = None,
                         *, outcomes: dict | None = None) -> tuple[dict[str, str], list[dict], list[str]]:
     """Returns ({ts_path: content}, shared_type_requests, problems). With `previous` (a rejected attempt),
     SEARCH/REPLACE edits are applied to it; a full ```ts block for a file takes precedence over edits."""
-    files: dict[str, str] = {}
-    requests: list[dict] = []
-    problems: list[str] = []
-    expected_ts = [ts_name(f) for f in expected]
-    unnamed: list[str] = []
-    for lang, body in BLOCK.findall(text):
-        if lang == "json":
-            try:
-                requests.extend(json.loads(body).get("shared_type_requests", []))
-            except (ValueError, AttributeError):
-                problems.append("the json block was not valid JSON with a shared_type_requests list")
-            continue
-        if EDIT.search(body + "\n"):  # edit blocks wrapped in a fence are edits, not a file
-            continue
-        m = HEADER.match(body)
-        if m:
-            path = m.group(1)
-            files[path] = body[m.end():]
-        else:
-            unnamed.append(body)
-    if unnamed and len(expected_ts) == 1 and expected_ts[0] not in files:
-        files[expected_ts[0]] = unnamed[0]
-    full_paths = set(files)
-    edit_paths = {m[0] for m in EDIT.findall(text)}
-    if previous and edit_paths:
-        edited = apply_edits(text, previous, problems)
-        files = {**{p: c for p, c in edited.items() if p not in files}, **files}
-    for p in list(files):
-        if MARKER.search(files[p]):  # safety net: edit or merge markers must never reach a draft
-            problems.append(f"`{p}` contains SEARCH/REPLACE or merge markers (`<<<<<<<`, `=======`, `>>>>>>>`); "
-                            "it was not used")
-            del files[p]
-            continue
-        if p not in expected_ts:
-            problems.append(f"unexpected file `{p}` in reply (you may only write {', '.join(expected_ts)})")
-            del files[p]
-    for p in expected_ts:
-        if p not in files:
-            problems.append(f"no ```ts block for `{p}` in the reply" + (" (and no edits that applied)" if previous else ""))
-    if outcomes is not None:
-        for p in expected_ts:
-            if p in full_paths:
-                outcomes[p] = "full_file"
-            elif p in edit_paths:
-                outcomes[p] = "applied_edit" if p in files else "rejected_edit"
-            else:
-                outcomes[p] = "unchanged" if p in files else "no_usable_output"
-        for p in edit_paths - set(expected_ts):
-            outcomes[p] = "rejected_edit"
-    return {p: (c if c.endswith("\n") else c + "\n") for p, c in files.items()}, requests, problems
+    return parse_reply(text, [ts_name(f) for f in expected], previous, langs=LANGS, json_key="shared_type_requests",
+                       outcomes=outcomes)
 
 
 def parse_steward_output(text: str, path: str) -> str | None:

@@ -4,6 +4,7 @@ import importlib
 
 MIGRATIONS = {
     "js-to-ts": "migration_swarm.migrations.js_to_ts",
+    "py-to-rust": "migration_swarm.migrations.py_to_rust",
 }
 
 

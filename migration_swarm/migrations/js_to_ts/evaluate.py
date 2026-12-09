@@ -32,7 +32,7 @@ from migration_swarm.core.context import RepoSpec, RunContext
 from migration_swarm.migrations.js_to_ts import analyzer, setup_step as setup_mod
 from migration_swarm.migrations.js_to_ts.judge import drift
 from migration_swarm.migrations.js_to_ts.prompts import ts_name
-from migration_swarm.migrations.js_to_ts.testresults import TestResult
+from migration_swarm.core.testresults import TestResult
 
 EVAL_TSCONFIG = "tsconfig.msw-eval.json"
 DEFINITIONS = __doc__.split("Definitions (also written into each eval report):", 1)[1].strip()

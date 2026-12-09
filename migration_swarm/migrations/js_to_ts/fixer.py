@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 
 from migration_swarm.core.context import RunContext
+from migration_swarm.core.edits import report_problems as _report, snippets as _snippets
 from migration_swarm.migrations.js_to_ts import prompts
 # not `from ..js_to_ts import judge`: the package's `judge` attribute is its judge() hook, not this module
 from migration_swarm.migrations.js_to_ts.judge import revert_unit, static_verdicts, tests_with, write_unit
@@ -184,39 +185,3 @@ def fixer(ctx: RunContext, setup: dict, unit_files: dict[str, list[str]], residu
     system = SYSTEM.format(as_cast=b["as_cast"], nn=b["non_null_assertion"],
                            module_rules=prompts.MODULE_RULES[setup["module_style"]], shared_path=shared)
     return system, "\n\n".join(lines), [read_file, edit_many, edit_file, write_file, check], collect
-
-
-def _report(reasons: list[str], reported: set[str]) -> str:
-    """Problems for the agent: new ones in full, ones it was already shown cut to a short line (every check result
-    stays in its context, so repeating them in full on every edit only pays for the same tokens again)."""
-    new, old = [], []
-    for r in reasons:
-        key = re.sub(r"\d+", "#", r)  # the same problem after an edit moved its line
-        (old if key in reported else new).append(r)
-        reported.add(key)
-    out = [r[:500] for r in new]
-    if old:
-        out.append(f"still present ({len(old)}, shown in full before):")
-        out += ["  " + r.split("\n")[0][:100] for r in old]
-    return "\n".join(out)
-
-
-def _snippets(text: str, replacements: list[str], around: int = 2, max_lines: int = 60) -> str:
-    """The edited regions of `text` as numbered lines, so the agent sees the result and the new line numbers
-    without re-reading the file (every read stays in its context and is paid for again as new context)."""
-    rows = text.split("\n")
-    keep: set[int] = set()
-    for rep in replacements:
-        at = text.find(rep) if rep.strip() else -1
-        if at < 0:
-            continue
-        first = text.count("\n", 0, at)
-        last = first + rep.rstrip("\n").count("\n")
-        keep.update(range(max(first - around, 0), min(last + around, len(rows) - 1) + 1))
-    out, prev = [], None
-    for i in sorted(keep)[:max_lines]:
-        if prev is not None and i > prev + 1:
-            out.append("  ...")
-        out.append(f"{i + 1:5} {rows[i]}")
-        prev = i
-    return "\n".join(out)
