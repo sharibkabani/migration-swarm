@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from migration_swarm.core import integrity
+from migration_swarm.core.bisect import bisect
 from migration_swarm.core.context import RunContext
 from migration_swarm.core.testresults import TestResult
 from migration_swarm.migrations.py_to_rust import rust
@@ -214,7 +215,7 @@ def judge_round(ctx: RunContext, *, setup_info: dict, analysis: dict, unit_files
 
     def run_with(included: list[str]) -> TestResult:
         nonlocal runs
-        runs += 1
+        runs += 1  # for the progress event only; bisect() counts its own runs
         for uid in testable:
             if uid in included:
                 write_unit(ctx, candidates[uid]["files"])
@@ -230,29 +231,7 @@ def judge_round(ctx: RunContext, *, setup_info: dict, analysis: dict, unit_files
         return r
 
     if testable:
-        good: list[str] = []
-        bad: list[str] = []
-        last: dict[str, TestResult] = {}
-
-        def search(group: list[str]) -> None:
-            if runs >= budget_runs:
-                for uid in group:
-                    last.setdefault(uid, TestResult(ok=False, tail="bisection budget exhausted"))
-                bad.extend(group)
-                return
-            r = run_with(good + group)
-            if r.no_worse_than(baseline):
-                good.extend(group)
-                return
-            if len(group) == 1:
-                last[group[0]] = r
-                bad.extend(group)
-                return
-            mid = len(group) // 2
-            search(group[:mid])
-            search(group[mid:])
-
-        search(testable)
+        good, bad, last, runs = bisect(testable, run_with, baseline, budget_runs)
         for uid in bad:
             r = last.get(uid)
             verdicts[uid].accepted = False

@@ -89,13 +89,16 @@ def list_migrations() -> list[dict]:
 @server.tool()
 def start_migration(repo_path: str, migration: str = "js-to-ts", provider: str = "claude", auth: str = "auto",
                     budget_usd: float = 5.0, concurrency: int = 8, source_dirs: list[str] | None = None,
-                    review_plan: bool = True) -> dict:
+                    review_plan: bool = True, goal: str | None = None, source_ext: list[str] | None = None,
+                    target_ext: str | None = None) -> dict:
     """Start migrating a local git repo (its last commit is cloned; the repo itself is never modified).
 
     provider: claude | gemini | openai. auth (Claude only): "plan" uses the user's Claude plan login (not billed,
     counts against plan limits), "api" uses ANTHROPIC_API_KEY, "auto" prefers the plan login when signed in.
     budget_usd is a hard stop. source_dirs: directories to migrate (default: detected, e.g. src/ or lib/).
     review_plan (default true): stop after planning, before anything is spent, so the user can approve.
+    migration="generic" handles any other migration: goal is the request in plain English, source_ext the extensions
+    of the files to migrate (e.g. [".js"]), target_ext the new extension when files are renamed (e.g. ".ts").
     Returns the run_id; poll get_status.
     """
     repo = Path(repo_path).expanduser().resolve()
@@ -119,6 +122,14 @@ def start_migration(repo_path: str, migration: str = "js-to-ts", provider: str =
             "--budget", str(budget_usd), "--concurrency", str(concurrency)]
     for d in source_dirs or []:
         args += ["--source-dir", d]
+    if migration == "generic" and not goal:
+        return {"error": "migration='generic' needs goal: the migration in plain English"}
+    if goal:
+        args += ["--goal", goal]
+    for e in source_ext or []:
+        args += ["--source-ext", e]
+    if target_ext:
+        args += ["--target-ext", target_ext]
     if review_plan:
         args.append("--plan-only")
     _spawn(args, run_id)

@@ -17,6 +17,7 @@ def _ctx(tmp_path, workdir, budget=3.0):
     rd = tmp_path / "run"
     rd.mkdir(exist_ok=True)
     cfg = config.load(budget_usd=budget, concurrency=2)
+    cfg["replan"] = {**cfg["replan"], "max_rounds": 1}   # opt-in
     return RunContext("t", "x", rd, workdir, str(workdir), RepoSpec("node:22", "", "", "other", ["."], []),
                       cfg, CostMeter(budget, cfg["prices"]))
 

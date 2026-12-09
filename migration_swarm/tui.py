@@ -509,10 +509,15 @@ def main() -> int:
             console.print(Text("  Supported: " + "; ".join(f"{n}: {migrations.load(n).DESCRIPTION}"
                                                            for n in migrations.MIGRATIONS), style=DIM))
         pack = migrations.load(it.migration)
+        cfg.update(it.options())
         try:
             spec = pack.detect_repo_spec(repo, it.source_dirs)
         except FileNotFoundError as e:
             console.print(f"[{BAD}]This repo doesn't fit {it.migration}:[/] {e}")
+            return 1
+        if spec is None:
+            console.print(f"[{BAD}]Couldn't tell how to install and test this repo.[/] Run it with "
+                          "`migration-swarm run <repo> -m generic --goal ... --image ... --install ... --test ...`")
             return 1
         if it.budget_usd:
             cfg["budget_usd"] = float(it.budget_usd)

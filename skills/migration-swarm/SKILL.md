@@ -1,6 +1,6 @@
 ---
 name: migration-swarm
-description: Migrate a codebase with migration-swarm (currently JavaScript -> strict TypeScript) - plan it, get the user's approval, run it in the background, report the result. Use when the user asks to convert/migrate a JS repo or directory to TypeScript, add types to a JS codebase, or check on a migration-swarm run.
+description: Migrate a codebase with migration-swarm (JavaScript -> strict TypeScript, Python -> Rust, or any other migration of source files that the repo's tests can check) - plan it, get the user's approval, run it in the background, report the result. Use when the user asks to convert, port or migrate a repo or directory (to TypeScript, to Rust, to a new framework or API, to new syntax), or to check on a migration-swarm run.
 ---
 
 # Migrating a codebase with migration-swarm
@@ -21,9 +21,11 @@ migration-swarm.
 
 ## Workflow
 
-1. **Check the request fits.** Call `list_migrations`. If the request isn't one of them, say so and
-   stop. The repo must be a git repo (the last commit is what gets migrated: tell the user if they
-   have uncommitted changes) with a `package.json` and a test suite. Docker must be running.
+1. **Check the request fits.** Call `list_migrations`. Prefer a specific migration; otherwise use
+   `generic` with `goal` (the request restated precisely), `source_ext` (e.g. `[".js"]`) and, when files
+   are renamed, `target_ext` (e.g. `".ts"`). Generic is judged only by the repo's own tests, so say so
+   when the tests are thin. The repo must be a git repo (the last commit is what gets migrated: tell the
+   user if they have uncommitted changes) with a test suite. Docker must be running.
 2. **Pick settings with the user** if they haven't said:
    - `provider`: claude (default), gemini or openai.
    - For Claude, `auth: "auto"` uses their Claude plan login if they're signed in. That isn't

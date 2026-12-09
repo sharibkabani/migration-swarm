@@ -50,14 +50,17 @@ fixer:                 # tail agents: finish the units the one-shot workers coul
                                         # (on yup the Haiku agent fixed none of the 3 leftovers and added ~4 min)
   max_usd: {worker: 0.4, escalation: 1.5}
   max_steps: 60
-  lead_hard: false                       # experimental: the agent converts triage's hard units before the workers
-                                        # start (2 yup runs, both failed for other reasons; unproven, so off)
+  lead_hard: true                        # the agent converts triage's hard units before the workers start, so the
+                                        # rest is typed against them (done last, the agent broke accepted dependents:
+                                        # yup 12-06 boolean/date); to be confirmed over 3 runs
   lead_max_usd: 1.0                     # cap for that pass
-  polish_degraded: true                 # with budget left, tighten degraded units to the strict budgets
+  polish_degraded: false                # tighten degraded units to the strict budgets; off: all or nothing, never
+                                        # decides success (yup 12-06: $0.35 spent, all rolled back)
   polish_max_usd: 0.5                   # cap for that pass (on top of the tail agent's)
   effort: low                           # agent steps are mostly mechanical; thinking was ~60% of agent cost
 replan:                # failure -> re-plan: if units still fail after the tail agent, the lead revises the plan
-  max_rounds: 1                         # (guidance, hard units, contract) and the failed units get another round
+  max_rounds: 0                         # (guidance, hard units, contract) and the failed units get another round;
+                                        # off until a run shows it changing an outcome
   min_usd: 0.75                         # only with at least this much budget left
 config_agent:          # pack hook config_task: the agent makes dependency/config/infra changes before setup
   max_usd: 0.5

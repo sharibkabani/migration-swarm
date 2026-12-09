@@ -22,8 +22,13 @@ Reply with ONLY one JSON object, no prose:
   "source_dirs": ["<repo-relative dirs to migrate, only if the user named them or the repo listing makes it obvious>"] or null,
   "budget_usd": <number if the user named a budget, else null>,
   "unsupported_reason": "<if migration is null: why, in one sentence>" or null,
-  "closest": "<closest supported migration name if migration is null and one is related, else null>"
-}"""
+  "closest": "<closest supported migration name if migration is null and one is related, else null>",
+  "goal": "<generic only: the migration restated precisely, as instructions for the engineers doing it>" or null,
+  "source_ext": ["<generic only: extensions of the files to migrate, e.g. .js>"] or null,
+  "target_ext": "<generic only: new extension if each file is renamed, e.g. .ts; null if edited in place>" or null
+}
+Prefer a specific migration when it fits; use generic only for other migrations of source files that the repo's own
+tests can check."""
 
 
 @dataclass
@@ -35,6 +40,10 @@ class Intent:
     unsupported_reason: str | None = None
     closest: str | None = None
     raw: dict = field(default_factory=dict)
+
+    def options(self) -> dict:
+        """Config entries the chosen pack reads (generic: goal, source_ext, target_ext)."""
+        return {k: self.raw.get(k) for k in ("goal", "source_ext", "target_ext") if self.raw.get(k)}
 
 
 def catalog() -> str:

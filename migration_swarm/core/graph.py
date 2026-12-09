@@ -422,7 +422,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
         fx = cfg.get("fixer") or {}
         setup_of["setup"] = state["setup"]
         hard = [uid for uid, u in state["units"].items() if u["status"] == "pending" and is_hard(uid)]
-        if not hard or not tail_agent or not fx.get("lead_hard", False):
+        if not hard or not tail_agent or not fx.get("lead_hard", True):
             return {}
         status(phase="lead")
         ctx.emit("phase", phase="lead", detail=f"strong agent converts {len(hard)} hard units before the workers start")
@@ -451,7 +451,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
         return {"units": units}
 
     async def replan_node(state: RunState) -> dict:
-        """Failure -> re-plan (config replan.max_rounds, default 1): when units still fail after the tail agent, the
+        """Failure -> re-plan (config replan.max_rounds, default 0): when units still fail after the tail agent, the
         strong model sees their errors and how often they were reopened, then revises the plan: guidance, hard
         units, and optionally the contract (pack hooks contract_text / apply_contract). The failed units then get
         a fresh round. A local repair loop cannot fix a bad plan; this can."""
@@ -460,7 +460,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
         units = dict(state["units"])
         failed = [uid for uid, u in units.items() if u["status"] == "failed"]
         left = ctx.meter.budget_usd - ctx.meter.spent_usd - ctx.meter.reserved_usd
-        if state.get("stop_reason") or not failed or done >= int(rp.get("max_rounds", 1)) \
+        if state.get("stop_reason") or not failed or done >= int(rp.get("max_rounds", 0)) \
                 or left < float(rp.get("min_usd", 0.75)):
             return {}
         setup = dict(state["setup"])
@@ -748,7 +748,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
         polish_left = float(fx.get("polish_max_usd", 0.5))
         # correctness first: polish only once every unit is converted (budget goes to failures before quality)
         all_converted = not any(u["status"] == "failed" for u in units.values())
-        for uid in degraded if fx.get("polish_degraded", True) and all_converted else []:
+        for uid in degraded if fx.get("polish_degraded", False) and all_converted else []:
             if polish_left < 0.1 or state.get("stop_reason"):
                 break
             ctx.emit("phase", phase="fixer", detail=f"agent tightens degraded unit {uid}")

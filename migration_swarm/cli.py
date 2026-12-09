@@ -74,11 +74,15 @@ def run(
     plan_only: bool = typer.Option(False, "--plan-only", help="Analyze and plan, then stop for approval (nothing spent)."),
     provider: Optional[str] = typer.Option(None, help="Model provider: claude | gemini | openai (default claude)."),
     backend: Optional[str] = typer.Option(None, help="LLM backend: 'api' (ANTHROPIC_API_KEY, billed) or 'plan' (Claude Agent SDK on your Claude plan login, not billed)."),
+    goal: Optional[str] = typer.Option(None, help="-m generic: the migration in plain English."),
+    source_ext: Optional[list[str]] = typer.Option(None, help="-m generic: extension of the files to migrate, e.g. .js (repeatable)."),
+    target_ext: Optional[str] = typer.Option(None, help="-m generic: new extension when files are renamed, e.g. .ts."),
 ) -> None:
     """Start a migration run. Output: a branch in runs/<run-id>/work plus runs/<run-id>/report.{json,md}."""
     _load_dotenv()
     pack = migrations.load(migration)
-    cfg = config_mod.load(config, budget_usd=budget, concurrency=concurrency, llm_backend=backend, provider=provider)
+    cfg = config_mod.load(config, budget_usd=budget, concurrency=concurrency, llm_backend=backend, provider=provider,
+                          goal=goal, source_ext=list(source_ext) if source_ext else None, target_ext=target_ext)
     if manifest and name:
         e = _manifest_entry(manifest, name)
         repo_path = repo_path if repo_path != "-" else e["url"]
@@ -88,7 +92,10 @@ def run(
         local = Path(repo_path)
         spec = pack.detect_repo_spec(local, source_dir) if local.exists() else None
         if spec is None:
-            raise typer.BadParameter("for a remote repo, pass --image/--install/--test/--test-runner/--source-dir")
+            if not (image and install and test and test_runner and source_dir):
+                raise typer.BadParameter("pass --image/--install/--test/--test-runner/--source-dir (the repo type "
+                                         "was not detected, or the repo is remote)")
+            spec = RepoSpec(image, install, test, test_runner, list(source_dir), list(test_path or []))
     spec = RepoSpec(image or spec.image, install or spec.install, test or spec.test, test_runner or spec.test_runner,
                     list(source_dir) if source_dir else spec.source_dirs, list(test_path) if test_path else spec.test_paths)
     from migration_swarm.core.providers import PROVIDERS

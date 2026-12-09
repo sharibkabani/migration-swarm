@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from migration_swarm.core import integrity
+from migration_swarm.core.bisect import EXHAUSTED, bisect
 from migration_swarm.core.context import RunContext
 from migration_swarm.migrations.js_to_ts import setup_step as setup_mod
 from migration_swarm.migrations.js_to_ts.prompts import ts_name
@@ -228,7 +229,7 @@ def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list
 
     def run_with(included: list[str]) -> TestResult:
         nonlocal runs
-        runs += 1
+        runs += 1  # for the progress event only; bisect() counts its own runs
         files: dict[str, Path] = {}
         # Every migrated file in the tree runs as its emitted JS, whatever its unit's status: a unit reopened after
         # acceptance keeps its committed .ts (and no .js) until its retry is judged. Status-based selection left it
@@ -246,33 +247,11 @@ def judge_round(ctx: RunContext, *, setup_info: dict, unit_files: dict[str, list
         return r
 
     if testable:
-        good: list[str] = []
-        bad: list[str] = []
-        last: dict[str, TestResult] = {}
-
-        def search(group: list[str]) -> None:
-            if runs >= budget_runs:
-                for uid in group:
-                    last.setdefault(uid, TestResult(ok=False, tail="bisection budget exhausted"))
-                bad.extend(group)
-                return
-            r = run_with(good + group)
-            if r.no_worse_than(baseline):
-                good.extend(group)
-                return
-            if len(group) == 1:
-                last[group[0]] = r
-                bad.extend(group)
-                return
-            mid = len(group) // 2
-            search(group[:mid])
-            search(group[mid:])
-
-        search(testable)
+        good, bad, last, runs = bisect(testable, run_with, baseline, budget_runs)
         for uid in bad:
             r = last.get(uid)
             detail = (f"passed {r.passed} (baseline {baseline.passed}), failed {r.failed}; failing: "
-                      + "; ".join(r.failing[:8])) if r and r.tail != "bisection budget exhausted" else "bisection budget exhausted"
+                      + "; ".join(r.failing[:8])) if r and r.tail != EXHAUSTED else EXHAUSTED
             verdicts[uid].accepted = False
             verdicts[uid].reasons.append(f"tests regressed with this unit: {detail}")
             if r and not r.failing and r.tail:

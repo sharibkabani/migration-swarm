@@ -244,6 +244,7 @@ def test_polish_tightens_degraded_units_one_at_a_time_and_keeps_each_success(tmp
     rd = tmp_path / "run"
     rd.mkdir()
     cfg = config.load(budget_usd=3.0)
+    cfg["fixer"] = {**cfg["fixer"], "polish_degraded": True}   # opt-in
     ctx = RunContext("pol", "js-to-ts", rd, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
                      cfg, CostMeter(3.0, cfg["prices"]))
     ctx.git = lambda *a, **k: "HEAD"

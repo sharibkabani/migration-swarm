@@ -16,7 +16,7 @@ def runs_dir(tmp_path, monkeypatch):
 
 
 def test_list_migrations():
-    assert [m["name"] for m in mcp_server.list_migrations()] == ["js-to-ts", "py-to-rust"]
+    assert [m["name"] for m in mcp_server.list_migrations()] == ["js-to-ts", "py-to-rust", "generic"]
 
 
 def test_start_migration_validates(tmp_path, runs_dir):
