@@ -54,9 +54,17 @@ def chat_model(model: str, effort: str, max_tokens: int, max_retries: int) -> Ba
     prefix, name = prefix_of(model), model.split(":", 1)[-1]
     if prefix == "anthropic":
         from langchain_anthropic import ChatAnthropic
+
+        class Chat(ChatAnthropic):
+            # shortcut: langchain-anthropic <=1.9.0 calls .model_dump() on a message_delta's context_management, which
+            # the API now sends as a plain dict (unmodeled in anthropic 2.x); drop this once upstream handles dicts
+            def _make_message_chunk_from_anthropic_event(self, event, **kw):
+                if isinstance(getattr(event, "context_management", None), dict):
+                    event = event.model_copy(update={"context_management": None})
+                return super()._make_message_chunk_from_anthropic_event(event, **kw)
         # adaptive thinking, as the API defaults to for these models; "summarized" returns the thinking text (for
         # the live views) where newer models omit it by default. Billing is the same either way.
-        return ChatAnthropic(model=name, max_tokens=max_tokens, max_retries=max_retries, streaming=True,
+        return Chat(model=name, max_tokens=max_tokens, max_retries=max_retries, streaming=True,
                              output_config={"effort": effort}, thinking={"type": "adaptive", "display": "summarized"})
     if prefix == "openai":
         from langchain_openai import ChatOpenAI
