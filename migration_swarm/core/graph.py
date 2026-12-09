@@ -306,7 +306,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
                 return u, requests
         if u["status"] == "pending" and ladder(rung(u), n_retries, escalate, is_hard(uid)) is None:
             u["status"] = "failed"
-            ctx.log(f"unit {uid}: failed after {u['attempts']} attempts; left as JavaScript")
+            ctx.log(f"unit {uid}: failed after {u['attempts']} attempts; left unmigrated")
         ctx.emit("verdict", unit=uid, files=unit_files[uid], attempt=u["attempts"],
                  status="failed" if u["status"] == "failed" else "rejected",
                  reasons=(u["history"][-1]["reasons"] if u["history"] else [])[:3])

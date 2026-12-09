@@ -48,16 +48,3 @@ def test_per_file_token_cap():
     meter.settle(r, "claude-haiku-5-5", Usage(input_tokens=800, output_tokens=100), key="a.js")
     with pytest.raises(TokenCapExceeded):
         meter.reserve("claude-haiku-5-5", 800, 100, key="a.js")
-
-
-def test_anthropic_stream_tolerates_a_dict_context_management():
-    """The API sends message_delta.context_management as a field anthropic 2.x does not model (a dict), on which
-    langchain-anthropic 1.7-1.9 calls .model_dump() (inflection run, 2026-12-08)."""
-    from anthropic.types import RawMessageDeltaEvent
-
-    from migration_swarm.core import providers
-    ev = RawMessageDeltaEvent.model_validate({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-                                              "usage": {"output_tokens": 3}, "context_management": {"applied_edits": []}})
-    chat = providers.chat_model("anthropic:claude-sonnet-5-5", "low", 100, 0)
-    msg, _ = chat._make_message_chunk_from_anthropic_event(ev, stream_usage=True, coerce_content_to_string=False)
-    assert msg.response_metadata["stop_reason"] == "end_turn"

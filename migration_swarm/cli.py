@@ -108,6 +108,9 @@ def run(
         raise typer.Exit(2)
     ctx = runs.create(repo_path, migration, spec, cfg, run_id=run_id, ref=ref, fixtures=fixtures)
     typer.echo(f"run id: {ctx.run_id}  (dir: {ctx.run_dir})")
+    if cfg.get("llm_backend", "api") == "api" and os.environ.get("ANTHROPIC_BASE_URL"):
+        # a proxy that rewrites requests (e.g. one compressing tool results) silently breaks the agents
+        ctx.log(f"warning: API calls go to ANTHROPIC_BASE_URL={os.environ['ANTHROPIC_BASE_URL']}, not the API itself")
     if plan_only:
         _plan_only(ctx, pack)
         return
