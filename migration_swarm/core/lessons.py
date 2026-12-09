@@ -15,7 +15,9 @@ MAX_CHARS = 3000
 
 SYSTEM = """You keep a short list of lessons for a code-migration tool: rules that help the next run of the same migration ({migration}) on any repository. You get the current list and the reasons a deterministic judge rejected attempts in the latest run.
 
-Write rules that generalize: API changes in the toolchain, idioms that fail to build or fail the checks, patterns that work. Leave out anything specific to one repository (its file, function or variable names). Merge duplicates, keep the rules that still hold, drop ones the evidence contradicts. At most 15 bullets, one line each, imperative. Reply with the bullets only."""
+Write rules that generalize: API changes in the toolchain, idioms that fail to build or fail the checks, patterns that work. Leave out anything specific to one repository (its file, function or variable names). Merge duplicates, keep the rules that still hold, drop ones the evidence contradicts. At most 15 bullets, one line each, imperative. Reply with the bullets only.
+
+The workers already get the instructions below. A lesson must never contradict them (they are what the judge enforces) or repeat them; drop any current lesson that does."""
 
 
 def path(migration: str):
@@ -43,13 +45,16 @@ def evidence(units: dict, limit_chars: int = 12000) -> str:
     return "\n".join(out)
 
 
-async def update(ctx, units: dict) -> None:
-    """One strong-model call after the run; a failure only means no update."""
+async def update(ctx, units: dict, instructions=lambda: "") -> None:
+    """One strong-model call after the run; a failure only means no update. instructions() returns the workers'
+    system prompt, so no lesson contradicts it (jmespath 12-09: "define exceptions in Rust" against the rule that
+    they stay Python)."""
     ev = evidence(units)
     if not ev:
         return
     try:
-        r = await ctx.llm.complete("steward", SYSTEM.format(migration=ctx.migration),
+        instructions = instructions()
+        r = await ctx.llm.complete("steward", SYSTEM.format(migration=ctx.migration) + f"\n\n<instructions>\n{instructions}\n</instructions>",
                                    f"Current lessons:\n{read(ctx.migration) or '(none)'}\n\nRejections in the latest run:\n{ev}",
                                    key="__lessons__")
     except Exception as e:  # including the budget: lessons are never worth failing a run

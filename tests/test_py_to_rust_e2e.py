@@ -31,7 +31,7 @@ CHEAT = 'py.run(c"pass", None, None)?;\n    '
 
 class FakeChat(BaseChatModel):
     calls: list = []
-    caps: list = []  # (prompt, output cap) per call
+    caps: ClassVar[list] = []  # (prompt, output cap) per call
     cut_report: ClassVar[bool] = False  # cut off pkg.report's first reply: the retry must get the full output cap
     max_out: int = 0
 

@@ -28,6 +28,6 @@ def _no_cross_run_lessons(monkeypatch, tmp_path):
     from migration_swarm.core import runs
     monkeypatch.setattr(runs, "HOME_DIR", tmp_path / "msw-home")
     from migration_swarm.core import lessons
-    async def _skip(ctx, units):
+    async def _skip(ctx, units, instructions=None):
         return None
     monkeypatch.setattr(lessons, "update", _skip)

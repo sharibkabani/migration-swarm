@@ -8,6 +8,7 @@ import types
 from migration_swarm.core import config, graph
 from migration_swarm.core.budget import CostMeter
 from migration_swarm.core.context import RepoSpec, RunContext
+from migration_swarm.core.lessons import update as REAL_UPDATE  # captured before conftest stubs it
 
 
 def test_parse_brief_drops_unknown_units_and_caps_hard_units():
@@ -196,3 +197,52 @@ def test_lib_rs_does_not_call_register_on_a_draft_without_one():
     from migration_swarm.migrations.py_to_rust import rust
     lib = rust.lib_rs(["a", "b"], False, ["a"])
     assert "pub mod b;" in lib and "a::register" in lib and "b::register" not in lib
+
+
+def test_shim_scan_allows_exception_classes_with_methods_but_not_other_logic():
+    from migration_swarm.migrations.py_to_rust.rust import scan_shim
+    src = '''"""Errors."""
+from pkg.compat import with_str_method
+
+
+class PkgError(ValueError):
+    pass
+
+
+@with_str_method
+class ParseError(PkgError):
+    def __init__(self, pos):
+        super().__init__(pos)
+        self.pos = pos
+
+    def __str__(self):
+        return "at %s" % self.pos
+
+
+class Options(dict):
+    """Empty subclass."""
+
+
+def helper(x):
+    return x + 1
+'''
+    counts, sites, problems = scan_shim(src)
+    assert problems == [] and counts["py_eval"] == 0
+    assert counts["py_logic_kept"] == 2 and [s["line"] for s in sites] == [23]  # only `helper`
+
+
+def test_lessons_writer_sees_the_worker_instructions(tmp_path, monkeypatch):
+    from migration_swarm.core import lessons, runs
+    from migration_swarm.core.lessons import read
+    seen = {}
+
+    class LLM:
+        async def complete(self, role, system, user, key):
+            seen["system"] = system
+            return types.SimpleNamespace(text="- Use `cast`, not `downcast`.")
+
+    ctx = types.SimpleNamespace(migration="py-to-rust", llm=LLM(), log=lambda *_: None)
+    units = {"a.py": {"history": [{"reasons": ["error[E0599]: no method named `downcast`"]}]}}
+    asyncio.run(REAL_UPDATE(ctx, units, lambda: "7. Exception classes stay Python."))
+    assert "7. Exception classes stay Python." in seen["system"] and "never contradict" in seen["system"]
+    assert read("py-to-rust").startswith("- Use `cast`")

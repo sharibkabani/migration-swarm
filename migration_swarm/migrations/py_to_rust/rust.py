@@ -204,16 +204,21 @@ def _literal(node: ast.AST) -> bool:
         return False
 
 
-def _trivial_exception(node: ast.ClassDef) -> bool:
-    body = [s for s in node.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
-    return bool(node.bases) and all(isinstance(s, ast.Pass) for s in body) and not node.decorator_list
+def _exception_class(node: ast.ClassDef, known: set[str]) -> bool:
+    """An exception class: a base is Exception, an *Error/*Exception/*Warning name, or an exception class defined
+    earlier in the module. Exception classes stay Python (worker rule 7), methods included: PyO3 can only declare
+    empty ones, and a custom __init__/__str__ is what the tests check (jmespath 12-09)."""
+    names = {b.id if isinstance(b, ast.Name) else b.attr for b in node.bases if isinstance(b, (ast.Name, ast.Attribute))}
+    return any(n in known or n in ("Exception", "BaseException") or n.endswith(("Error", "Exception", "Warning"))
+               for n in names)
 
 
 def scan_shim(src: str) -> tuple[dict[str, int], list[dict], list[str]]:
     """Python logic left in a shim. Allowed: docstring, imports, aliases (`x = _rs.x`), literal constants,
-    `__all__`, empty exception subclasses. Returns (counts, sites, problems)."""
+    `__all__`, exception classes. Returns (counts, sites, problems)."""
     counts = {"py_logic_kept": 0, "py_eval": 0}
     sites: list[dict] = []
+    exceptions: set[str] = set()
     try:
         tree = ast.parse(src)
     except SyntaxError as e:
@@ -230,8 +235,12 @@ def scan_shim(src: str) -> tuple[dict[str, int], list[dict], list[str]]:
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None and (
                 isinstance(node.value, (ast.Name, ast.Attribute)) or _literal(node.value)):
             continue
-        if isinstance(node, ast.ClassDef) and _trivial_exception(node):
+        if isinstance(node, ast.ClassDef) and _exception_class(node, exceptions):
+            exceptions.add(node.name)
             continue
+        if isinstance(node, ast.ClassDef) and node.bases and not node.decorator_list and all(
+                isinstance(x, ast.Pass) or isinstance(x, ast.Expr) and isinstance(x.value, ast.Constant) for x in node.body):
+            continue  # an empty subclass
         n = sum(isinstance(x, ast.stmt) for x in ast.walk(node))
         counts["py_logic_kept"] += n
         sites.append({"kind": "py_logic_kept", "line": node.lineno})

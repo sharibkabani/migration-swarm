@@ -811,7 +811,9 @@ def build(ctx: RunContext, pack) -> StateGraph:
     async def report_node(state: RunState) -> dict:
         report_mod.write(ctx, pack, state)
         if cfg.get("lessons", True) and state.get("units"):
-            await lessons.update(ctx, state["units"])
+            first = next(iter(state["unit_files"].values()), [])  # the workers' rules, so no lesson contradicts them
+            await lessons.update(ctx, state["units"],
+                                 lambda: pack.worker_prompt(ctx, state["setup"], first, None, False)[0])
         status(phase="done", stop_reason=state.get("stop_reason"))
         ctx.emit("phase", phase="done", detail=state.get("stop_reason") or "complete")
         return {}
