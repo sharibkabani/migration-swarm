@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from langchain_core.language_models import BaseChatModel
@@ -30,6 +31,9 @@ CHEAT = 'py.run(c"pass", None, None)?;\n    '
 
 class FakeChat(BaseChatModel):
     calls: list = []
+    caps: list = []  # (prompt, output cap) per call
+    cut_report: ClassVar[bool] = False  # cut off pkg.report's first reply: the retry must get the full output cap
+    max_out: int = 0
 
     @property
     def _llm_type(self) -> str:
@@ -53,7 +57,9 @@ class FakeChat(BaseChatModel):
             return c if isinstance(c, str) else "\n\n".join(b["text"] for b in c)
         prompt = "\n".join(text(m.content) for m in messages)
         FakeChat.calls.append(prompt)
-        msg = AIMessage(content=self._answer(prompt), response_metadata={"stop_reason": "end_turn"},
+        FakeChat.caps.append((prompt, self.max_out))
+        cut = FakeChat.cut_report and "Module `pkg.report`" in prompt and "previous attempt was rejected" not in prompt
+        msg = AIMessage(content=self._answer(prompt), response_metadata={"stop_reason": "max_tokens" if cut else "end_turn"},
                         usage_metadata={"input_tokens": 1000, "output_tokens": 200, "total_tokens": 1200,
                                         "input_token_details": {"cache_read": 0, "cache_creation": 0}})
         return ChatResult(generations=[ChatGeneration(message=msg)])
@@ -74,8 +80,9 @@ def test_py_to_rust_end_to_end_with_mocked_llm(tmp_path, monkeypatch):
                     test="PYTHONPATH=. .venv/bin/python -m pytest -p no:cacheprovider -q tests", test_runner="pytest",
                     source_dirs=["pkg"], test_paths=["tests/**"])
     ctx = runs.create(str(repo), "py-to-rust", spec, cfg, run_id="e2e")
-    FakeChat.calls = []
-    ctx.llm = LLM(cfg, ctx.meter, ctx.run_id, ctx.migration, factory=lambda *a: FakeChat())
+    FakeChat.calls, FakeChat.caps = [], []
+    monkeypatch.setattr(FakeChat, "cut_report", True)
+    ctx.llm = LLM(cfg, ctx.meter, ctx.run_id, ctx.migration, factory=lambda m, e, max_out, r: FakeChat(max_out=max_out))
     asyncio.run(graph.execute(ctx, migrations.load("py-to-rust")))
 
     report = json.loads((ctx.run_dir / "report.json").read_text())
@@ -86,6 +93,10 @@ def test_py_to_rust_end_to_end_with_mocked_llm(tmp_path, monkeypatch):
     assert by_path["pkg/calc.py"]["attempts"] == 2  # py.run rejected, then accepted
     retry = [c for c in FakeChat.calls if "previous attempt was rejected" in c][0]
     assert "py_eval" in retry
+    report_caps = [cap for prompt, cap in FakeChat.caps if "Module `pkg.report`" in prompt]
+    size = (repo / "pkg/report.py").stat().st_size
+    assert report_caps == [16000 + 3 * size, cfg["max_output_tokens"]]  # sized for Rust, then the full cap
+    assert by_path["pkg/report.py"]["attempts"] == 2
     fin = report["final"]
     assert fin["build_ok"] and fin["ported_modules"] == 3 and fin["remaining_python"] == []
     assert fin["tests_match_baseline"] and fin["tests"]["passed"] == 4

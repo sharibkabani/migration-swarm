@@ -27,7 +27,8 @@ Rules:
 5. Crates available: pyo3, regex (no look-around or backreferences), fancy-regex (supports them: `fancy_regex::Regex`, its `is_match`/`captures` return `Result`), once_cell, smallvec, and std. Translate Python `re` patterns carefully: `\\Z` is `\\z`, `(?P<n>...)` works in both crates, Python's case-insensitive flag is `(?i)`. Compile each regex once (`std::sync::LazyLock`).
 6. Python `str` indexing is by code point: use `chars()`, never byte indices on non-ASCII text.
 7. Exception classes the package defines stay Python: leave the `class ...Error(...)` in the shim and raise it from Rust by importing it (`py.import("{package}.<module>")?.getattr("<Name>")`); this callback is sanctioned.
-8. Ported modules may `use crate::<other>::...` for other modules already in Rust; for modules still in Python, import them from Rust at call time."""
+8. Ported modules may `use crate::<other>::...` for other modules already in Rust; for modules still in Python, import them from Rust at call time.
+9. PyO3 {pyo3} API (older names do not compile): `obj.cast::<PyDict>()` (not `downcast`), `s.to_cow()?` or `obj.extract::<String>()?` for text (`to_str` is unavailable under abi3), `Bound<'py, T>` everywhere (no GIL refs), `PyModule::new(py, name)`, `m.add_function(wrap_pyfunction!(f, m)?)`."""
 
 FULL_FORMAT = """Reply with every file in full, each in its own fenced block whose first line names it:
 

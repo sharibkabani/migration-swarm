@@ -31,6 +31,10 @@ from migration_swarm.core import configure, fixer, lessons, plansummary
 from migration_swarm.core.plan_llm import PlanLimitReached
 from migration_swarm.core.context import RunContext
 
+
+CUT_OFF = "the reply was cut off at the output token limit"
+
+
 def first_set(a: Any, b: Any) -> Any:
     return a if a else b
 
@@ -232,7 +236,12 @@ def build(ctx: RunContext, pack) -> StateGraph:
                  attempt=n, degraded=degraded)
         started = time.monotonic()
         try:
+            # OUTPUT_EXPANSION: the target text's size relative to the source (a Rust port runs 2-3x the Python).
+            # After a cut-off reply the retry gets the full cap: the same budget would only be cut off again.
             size = sum((ctx.workdir / f).stat().st_size for f in files if (ctx.workdir / f).exists())
+            size = int(size * getattr(pack, "OUTPUT_EXPANSION", 1))
+            if CUT_OFF in (retry or {}).get("reasons", []):
+                size = 0
             r = await ctx.llm.complete(role, system, user, key=uid, model_role=model_role,
                                        expected_output_chars=size or None)
         except BudgetExceeded as e:
@@ -258,7 +267,7 @@ def build(ctx: RunContext, pack) -> StateGraph:
         out_files, requests, problems = pack.parse_worker_output(r.text, files, (retry or {}).get("previous"),
                                                                  outcomes=outcomes)
         if r.stop_reason == "max_tokens":
-            problems.append("the reply was cut off at the output token limit")
+            problems.append(CUT_OFF)
         ctx.emit("agent_done", agent=uid, unit=uid, cost_usd=r.cost_usd, stop_reason=r.stop_reason,
                  tokens=r.usage.prompt_tokens + r.usage.output_tokens, problems=problems[:2],
                  output_by_file=outcomes, model_call_s=elapsed)

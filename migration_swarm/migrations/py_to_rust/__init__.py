@@ -24,6 +24,7 @@ INTENT_HINT = ("Ports a pure-Python package's modules to Rust inside one PyO3 ex
                "working. Covers requests like 'rewrite in Rust', 'port to Rust', 'speed this up with Rust'. Needs "
                "one top-level package and a pytest suite.")
 ESCAPE_KEYS = rust.ESCAPE_KEYS
+OUTPUT_EXPANSION = 3  # a Rust module plus its shim runs ~3x the Python it replaces: sizes the worker's output cap
 
 
 def detect_repo_spec(repo: Path, source_dirs: list[str] | None = None) -> RepoSpec:

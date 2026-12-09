@@ -18,6 +18,7 @@ from migration_swarm.core.edits import parse_reply
 from migration_swarm.core.testresults import TestResult, parse
 
 NAME = "generic"
+OUTPUT_EXPANSION = 2  # target languages are often wordier than the source (Python -> Go/Java/Rust): sizes the worker's output cap
 DESCRIPTION = "Any migration described in plain English, file by file, judged only by the repo's own unchanged tests"
 INTENT_HINT = ("Use when no more specific migration fits. Needs a test suite that covers the code and a Docker image "
                "with the toolchain for both the old and the new code. Set goal (the request, precise), source_ext "
