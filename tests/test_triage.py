@@ -190,3 +190,9 @@ def test_lessons_evidence_groups_repeats_and_strips_line_numbers():
              "b": {"history": [{"reasons": ["a.rs:40:1 E0599: no method `downcast`", "tests regressed"]}]}}
     ev = lessons.evidence(units)
     assert ev.splitlines()[0] == "- (2x) a.rs E0599: no method `downcast`" and "(1x) tests regressed" in ev
+
+
+def test_lib_rs_does_not_call_register_on_a_draft_without_one():
+    from migration_swarm.migrations.py_to_rust import rust
+    lib = rust.lib_rs(["a", "b"], False, ["a"])
+    assert "pub mod b;" in lib and "a::register" in lib and "b::register" not in lib

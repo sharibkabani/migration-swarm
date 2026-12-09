@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import collections
 import json
+import re
 import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -59,7 +60,9 @@ def regenerate_lib(ctx: RunContext, analysis: dict) -> None:
     names = [rust.rs_module(analysis["modules"][f]) for f in migrated(ctx, analysis)]
     lib = ctx.workdir / rust.CRATE / "src" / "lib.rs"
     shared = (ctx.workdir / rust.CRATE / "src" / "shared.rs").exists()
-    lib.write_text(rust.lib_rs(names, shared))
+    src = ctx.workdir / rust.CRATE / "src"
+    has = [n for n in names if re.search(r"\bfn\s+register\b", (src / f"{n}.rs").read_text())]
+    lib.write_text(rust.lib_rs(names, shared, has))
 
 
 def revert_unit(ctx: RunContext, commit: str, analysis: dict, py_files: list[str]) -> None:

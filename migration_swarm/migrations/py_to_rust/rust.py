@@ -80,11 +80,13 @@ def rust_files(workdir: Path) -> list[str]:
     return sorted(p.stem for p in src.glob("*.rs") if p.stem not in ("lib", "shared")) if src.exists() else []
 
 
-def lib_rs(mods: list[str], shared: bool) -> str:
+def lib_rs(mods: list[str], shared: bool, registered: list[str] | None = None) -> str:
+    """registered: the modules that define `register` (default all). A draft without it is still compiled but not
+    called, so it fails its own API check instead of breaking the build for every unit (sqlparse 12-09)."""
     regs = "".join(f"""    let m = PyModule::new(py, "{m}")?;
     {m}::register(&m)?;
     parent.add_submodule(&m)?;
-""" for m in mods)
+""" for m in mods if registered is None or m in registered)
     return ("// Written by migration-swarm from the migrated modules; do not edit.\n"
             + ("pub mod shared;\n" if shared else "") + "".join(f"pub mod {m};\n" for m in mods)
             + f"""
