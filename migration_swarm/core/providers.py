@@ -65,7 +65,11 @@ def chat_model(model: str, effort: str, max_tokens: int, max_retries: int) -> Ba
         # adaptive thinking, as the API defaults to for these models; "summarized" returns the thinking text (for
         # the live views) where newer models omit it by default. Billing is the same either way.
         return Chat(model=name, max_tokens=max_tokens, max_retries=max_retries, streaming=True,
-                             output_config={"effort": effort}, thinking={"type": "adaptive", "display": "summarized"})
+                    output_config={"effort": effort}, betas=["thinking-binding-controls-2026-08-01"],
+                    # the caching middleware moves cache_control to the newest message each turn, which edits the
+                    # replayed history; drop a thinking block that no longer matches instead of failing with a 400
+                    thinking={"type": "adaptive", "display": "summarized",
+                              "block_binding": {"prefix_mismatch_behavior": "drop_block"}})
     if prefix == "openai":
         from langchain_openai import ChatOpenAI
         return ChatOpenAI(model=name, max_tokens=max_tokens, max_retries=max_retries, streaming=True,
