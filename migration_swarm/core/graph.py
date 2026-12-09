@@ -27,7 +27,7 @@ from langgraph.graph import END, START, StateGraph
 
 from migration_swarm.core import planner, report as report_mod, runs
 from migration_swarm.core.budget import BudgetExceeded, TokenCapExceeded
-from migration_swarm.core import configure, fixer, plansummary
+from migration_swarm.core import configure, fixer, lessons, plansummary
 from migration_swarm.core.plan_llm import PlanLimitReached
 from migration_swarm.core.context import RunContext
 
@@ -325,10 +325,12 @@ def build(ctx: RunContext, pack) -> StateGraph:
         b = brief()
         notes = [f"- {u}: {(b.get('units') or {}).get(u, {}).get('notes')}" for u in uids
                  if (b.get("units") or {}).get(u, {}).get("notes")]
-        if not b.get("global") and not notes:
-            return ""
-        return ("Guidance from the lead engineer who planned this migration:\n" + (b.get("global") or "")
-                + ("\n" + "\n".join(notes) if notes else ""))
+        learned = lessons.read(ctx.migration) if cfg.get("lessons", True) else ""
+        out = ("Lessons from earlier runs of this migration:\n" + learned) if learned else ""
+        if b.get("global") or notes:
+            out += ("\n\n" if out else "") + ("Guidance from the lead engineer who planned this migration:\n"
+                                                 + (b.get("global") or "") + ("\n" + "\n".join(notes) if notes else ""))
+        return out
 
     async def steward_step(setup: dict, reqs: list, uid: str) -> tuple[list, str | None]:
         """Merge one unit's shared-type requests before anything that imports it starts. -> (log, stop reason)."""
@@ -437,17 +439,21 @@ def build(ctx: RunContext, pack) -> StateGraph:
         status(phase="lead")
         ctx.emit("phase", phase="lead", detail=f"strong agent converts {len(hard)} hard units before the workers start")
         units = dict(state["units"])
-        try:
-            verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], hard, units, [],
-                                       guidance=guidance(hard), max_usd=float(fx.get("lead_max_usd", 1.0)))
-        except BudgetExceeded as e:
-            ctx.log(f"lead: stopped: {e}")
-            return {"stop_reason": "plan_limit" if isinstance(e, PlanLimitReached) else "budget"}
-        except Exception as e:  # a bonus pass: the workers and the tail agent still run
-            ctx.log(f"lead: crashed, the workers start anyway: {type(e).__name__}: {e}")
-            return {}
-        for uid, v in verdicts.items():
-            if uid not in hard:
+        # One agent pass per hard unit, each with its own cap: one pass for all of them spent its cap on the first
+        # big module and finished neither (sqlparse: sql.py + keywords.py, 0 of 2). Dependencies first.
+        for uid in sorted(hard, key=lambda x: units[x].get("layer", 0)):
+            try:
+                verdicts = await fixer.run(ctx, pack, state["setup"], state["unit_files"], [uid], units,
+                                           [x for x in hard if units[x]["status"] == "accepted"],
+                                           guidance=guidance([uid]), max_usd=float(fx.get("lead_max_usd", 1.0)))
+            except BudgetExceeded as e:
+                ctx.log(f"lead: stopped: {e}")
+                return {"stop_reason": "plan_limit" if isinstance(e, PlanLimitReached) else "budget"}
+            except Exception as e:  # a bonus pass: the workers and the tail agent still run
+                ctx.log(f"lead: {uid} crashed, the workers try it: {type(e).__name__}: {e}")
+                continue
+            v = verdicts.get(uid)
+            if v is None:
                 continue
             u = units[uid]
             entry = {"attempt": u["attempts"], "model": "agent:lead", "reasons": v["reasons"], "escapes": v["escapes"],
@@ -793,8 +799,10 @@ def build(ctx: RunContext, pack) -> StateGraph:
         ctx.emit("phase", phase="finalize", detail="full type-check and test run, commit to branch")
         return {"final": pack.finalize(ctx, state["setup"])}
 
-    def report_node(state: RunState) -> dict:
+    async def report_node(state: RunState) -> dict:
         report_mod.write(ctx, pack, state)
+        if cfg.get("lessons", True) and state.get("units"):
+            await lessons.update(ctx, state["units"])
         status(phase="done", stop_reason=state.get("stop_reason"))
         ctx.emit("phase", phase="done", detail=state.get("stop_reason") or "complete")
         return {}

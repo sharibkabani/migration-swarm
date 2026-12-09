@@ -69,7 +69,7 @@ def test_hard_units_go_straight_to_the_tail_agent_or_get_two_strong_attempts_wit
     assert graph.ladder(2, 2, escalate=True, hard=True) is None
 
 
-def _lead_run(tmp_path, monkeypatch, lead_accepts: bool):
+def _lead_run(tmp_path, monkeypatch, lead_accepts: bool, hard=("core.js",)):
     from langchain_core.messages import AIMessage
     from migration_swarm.core import fixer
     from tests.test_fixer import Scripted
@@ -83,7 +83,7 @@ def _lead_run(tmp_path, monkeypatch, lead_accepts: bool):
             return "anthropic:claude-haiku-5-5" if role == "worker" else "anthropic:claude-sonnet-5-5"
 
         async def complete(self, role, system, user, *, key, model_role=None, **_):
-            text = ('{"global": "", "units": {"core.js": {"hard": true, "notes": "base class"}}}'
+            text = (json.dumps({"global": "", "units": {u: {"hard": True, "notes": "base class"} for u in hard}})
                     if key == "__triage__" else "")
             return types.SimpleNamespace(text=text, stop_reason="end_turn", cost_usd=0.0, model="fake",
                                          usage=types.SimpleNamespace(prompt_tokens=1, output_tokens=1))
@@ -92,7 +92,8 @@ def _lead_run(tmp_path, monkeypatch, lead_accepts: bool):
     rd = tmp_path / "run"
     rd.mkdir()
     cfg = config.load(budget_usd=3.0, concurrency=4)
-    cfg["fixer"] = {**cfg["fixer"], "lead_hard": True}   # opt-in
+    cfg["fixer"] = {**cfg["fixer"], "lead_hard": True}
+    cfg["triage"] = {**cfg["triage"], "max_hard_share": 1.0}
     ctx = RunContext("lead", "js-to-ts", rd, tmp_path, str(tmp_path), RepoSpec("node:22", "", "", "other", ["."], []),
                      cfg, CostMeter(3.0, cfg["prices"]))
     ctx.git = lambda *a, **k: "HEAD"
@@ -129,6 +130,14 @@ def test_lead_converts_hard_units_before_any_worker_starts(tmp_path, monkeypatch
     workers = [o[1] for o in order if o[0] == "worker"]
     assert "core.js" not in workers and set(workers) == {"dep.js", "util.js"}   # accepted: no worker touches it
     assert units["core.js"]["status"] == "accepted" and units["core.js"]["model"] == "agent:lead"
+
+
+def test_the_lead_takes_each_hard_unit_in_its_own_pass(tmp_path, monkeypatch):
+    """One pass for all hard units spent its cap on the first and finished neither (sqlparse, 2026-12-08)."""
+    order, units = _lead_run(tmp_path, monkeypatch, lead_accepts=True, hard=("core.js", "util.js"))
+    agents = [o[1] for o in order if o[0] == "agent"]
+    assert agents[:2] in ([("core.js",), ("util.js",)], [("util.js",), ("core.js",)])
+    assert units["core.js"]["model"] == units["util.js"]["model"] == "agent:lead"
 
 
 def test_a_hard_unit_the_lead_fails_goes_to_the_tail_agent_not_a_worker(tmp_path, monkeypatch):
@@ -173,3 +182,11 @@ def test_a_failed_triage_call_skips_triage_instead_of_ending_the_run(tmp_path):
     asyncio.run(graph.execute(ctx, pack))
     assert done == ["a.js"]
     assert "triage: model call failed" in (rd / "run.log").read_text()
+
+
+def test_lessons_evidence_groups_repeats_and_strips_line_numbers():
+    from migration_swarm.core import lessons
+    units = {"a": {"history": [{"reasons": ["a.rs:12:3 E0599: no method `downcast`"]}]},
+             "b": {"history": [{"reasons": ["a.rs:40:1 E0599: no method `downcast`", "tests regressed"]}]}}
+    ev = lessons.evidence(units)
+    assert ev.splitlines()[0] == "- (2x) a.rs E0599: no method `downcast`" and "(1x) tests regressed" in ev

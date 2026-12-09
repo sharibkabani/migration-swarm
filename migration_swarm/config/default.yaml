@@ -148,6 +148,9 @@ escape_budgets:
 # degraded files afterwards. Measured on cheerio (free, Claude plan, 2026-12-01): unlimited = full success, $0.82,
 # 5 degraded files, 94 casts/kLOC; ceilings {any: 2, as: 15, !: 10} = 11/13 files, $1.90, 0 degraded, 19 casts/kLOC.
 degraded_lifts: [explicit_any, as_cast, non_null_assertion, as_unknown_as, py_logic_kept, py_callback, unwrap]
+lessons: true          # carry judge-rejection lessons between runs (~/.migration-swarm/lessons/<migration>.md)
+degraded_ceilings:     # per-unit ceilings on lifted keys: a degraded unit must still be mostly ported
+  py_logic_kept: 10     # sqlparse 12-08: 11 units landed degraded with 800 Python statements left, tests green
 
 js_to_ts:
   infer_from_usage: true  # Set false to benchmark retries without compiler-assisted drafts.

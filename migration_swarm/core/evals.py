@@ -43,7 +43,7 @@ class SystemOutput:
 
 def swarm_system(concurrency: int):
     def run(entry: dict, prep: dict, clone_src: Path, run_dir: Path, cfg: dict, pack=None) -> SystemOutput:
-        c = {**cfg, "concurrency": concurrency}
+        c = {"lessons": False, **cfg, "concurrency": concurrency}  # benchmarks must not learn from earlier runs
         spec = pack.evaluate.spec_from_entry(entry)
         before = 0.0
         if (run_dir / "swarm" / "checkpoints.sqlite").exists():  # interrupted earlier: continue, don't pay twice

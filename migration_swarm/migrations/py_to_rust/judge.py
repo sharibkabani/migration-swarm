@@ -181,6 +181,7 @@ def judge_round(ctx: RunContext, *, setup_info: dict, analysis: dict, unit_files
     commit = setup_info["setup_commit"]
     lifts = ctx.cfg["degraded_lifts"]
     lifted = dict(lifts) if isinstance(lifts, dict) else {k: 10**6 for k in lifts}
+    lifted.update(ctx.cfg.get("degraded_ceilings") or {})  # lifted, but not unlimited
     baseline = TestResult(**setup_info["baseline"])
     for uid in candidates:
         revert_unit(ctx, commit, analysis, unit_files[uid])

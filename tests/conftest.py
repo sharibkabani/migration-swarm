@@ -20,3 +20,14 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if "docker" in item.keywords:
             item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def _no_cross_run_lessons(monkeypatch, tmp_path):
+    """Tests count model calls exactly and must not read or write the user's lessons files."""
+    from migration_swarm.core import runs
+    monkeypatch.setattr(runs, "HOME_DIR", tmp_path / "msw-home")
+    from migration_swarm.core import lessons
+    async def _skip(ctx, units):
+        return None
+    monkeypatch.setattr(lessons, "update", _skip)
