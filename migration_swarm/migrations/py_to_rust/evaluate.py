@@ -157,7 +157,9 @@ def run_swarm_cc(entry: dict, prep: dict, clone_src: Path, run_dir: Path, cfg: d
     """Haiku workers port every module in parallel (one shot plus retries with the judge's reasons), then one
     Claude Code agent finishes what they left, on the same tree."""
     from migration_swarm.core.evals import swarm_system
-    c = {**cfg, "triage": {**(cfg.get("triage") or {}), "enabled": False},
+    # One Haiku attempt per module: a retry waits for a build and a test run, and on jmespath (12-11) three
+    # attempts took longer than Claude Code's whole port. What one attempt cannot do goes to Claude Code.
+    c = {**cfg, "retries_before_escalation": 0, "effort": {**cfg["effort"], "worker": "none"}, "triage": {**(cfg.get("triage") or {}), "enabled": False},
          "fixer": {**(cfg.get("fixer") or {}), "agents": [], "lead_hard": False, "polish_degraded": False}}
     first = swarm_system(8)(entry, prep, clone_src, run_dir, c, pack=pack)
     tree = first.final_tree

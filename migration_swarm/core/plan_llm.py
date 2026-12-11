@@ -72,12 +72,14 @@ async def plan_call(model: str, effort: str, max_tokens: int, system: str, user:
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, RateLimitEvent, ResultError, ResultMessage,
                                   StreamEvent, TextBlock, query)
 
+    from migration_swarm.core import providers
+
     opts = ClaudeAgentOptions(
         # thinking: adaptive explicitly, as the Messages API does by default for these models. Without it
         # Claude Code uses its own default mode, which on a 19 KB file measured ~65% more output tokens and
         # ~5x the prompt tokens of the same call with adaptive thinking.
-        tools=[], system_prompt=system, model=model.split(":", 1)[-1], max_turns=1, effort=effort,
-        thinking={"type": "adaptive", "display": "summarized"},
+        tools=[], system_prompt=system, model=model.split(":", 1)[-1], max_turns=1, effort="low" if effort == "none" else effort,
+        thinking=providers.thinking(effort),
         setting_sources=[], cwd=_cwd(), extra_args={"no-session-persistence": None},
         include_partial_messages=on_text is not None,
         env={"CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(max_tokens), "DISABLE_AUTOUPDATER": "1",

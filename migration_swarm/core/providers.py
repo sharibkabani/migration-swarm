@@ -50,6 +50,12 @@ def prefix_of(model: str) -> str:
     return model.split(":", 1)[0] if ":" in model else "anthropic"
 
 
+def thinking(effort: str) -> dict:
+    """effort "none" turns thinking off (a draft the next step fixes: on jmespath, 12-11, Haiku thought ~400k
+    tokens to write ~7k of code and one call took 10 minutes)."""
+    return {"type": "disabled"} if effort == "none" else {"type": "adaptive", "display": "summarized"}
+
+
 def chat_model(model: str, effort: str, max_tokens: int, max_retries: int) -> BaseChatModel:
     prefix, name = prefix_of(model), model.split(":", 1)[-1]
     if prefix == "anthropic":
@@ -57,7 +63,7 @@ def chat_model(model: str, effort: str, max_tokens: int, max_retries: int) -> Ba
         # adaptive thinking, as the API defaults to for these models; "summarized" returns the thinking text (for
         # the live views) where newer models omit it by default. Billing is the same either way.
         return ChatAnthropic(model=name, max_tokens=max_tokens, max_retries=max_retries, streaming=True,
-                             output_config={"effort": effort}, thinking={"type": "adaptive", "display": "summarized"})
+                             output_config={"effort": "low" if effort == "none" else effort}, thinking=thinking(effort))
     if prefix == "openai":
         from langchain_openai import ChatOpenAI
         return ChatOpenAI(model=name, max_tokens=max_tokens, max_retries=max_retries, streaming=True,
