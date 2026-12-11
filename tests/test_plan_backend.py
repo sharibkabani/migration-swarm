@@ -8,7 +8,7 @@ import pytest
 from migration_swarm.core import config, plan_llm
 from migration_swarm.core.budget import CostMeter, Usage
 from migration_swarm.core.llm import LLM
-from migration_swarm.migrations.js_to_ts import claude_baselines as cb
+from migration_swarm.core import claude_code as cb
 
 
 def _llm(caller, **plan):

@@ -197,3 +197,41 @@ def finalize(ctx: RunContext, setup_info: dict) -> dict:
             "tests": tests.to_json(), "tests_match_baseline": tests.no_worse_than(baseline),
             "escapes_total": {k: n for k, n in totals.items() if n}, "protected_changed": protected,
             "branch": ctx.git("rev-parse", "--abbrev-ref", "HEAD"), "commit": ctx.git("rev-parse", "HEAD")}
+
+
+# ---- eval harness surface. Imported lazily: the agent's self-check imports this package with the stdlib only.
+def _ev():
+    import importlib
+    return importlib.import_module("migration_swarm.migrations.py_to_rust.evaluate")
+
+
+EVAL_DEFINITIONS = """success          release build ok, tests no worse than baseline, no test file changed, every module's API
+                 unchanged and every module ported
+ported           modules whose .rs exists and whose shim and .rs are within the escape budgets / modules to port
+python left      statements left in shims beyond imports, re-exports, docstrings and exception classes
+api changes      modules whose public API differs from the original (or fail to import)"""
+
+EVAL_TABLE = [
+    ("success", "success", "pct"),
+    ("tests equal", "tests_equal", "pct"),
+    ("ported", "ported_share", "pct"),
+    ("python left", "python_left", "num"),
+    ("api changes", "api_changes", "num"),
+    ("test files changed", "test_violations", "num"),
+    ("cost", "cost_usd", "usd"),
+    ("wall s", "wall_s", "num"),
+]
+
+BASELINES = {"claude-single": lambda *a: _ev().run_claude(*a)}
+
+
+def eval_prepare(*a):
+    return _ev().prepare(*a)
+
+
+def eval_score(*a):
+    return _ev().score(*a)
+
+
+def eval_flatten(*a):
+    return _ev().flatten(*a)

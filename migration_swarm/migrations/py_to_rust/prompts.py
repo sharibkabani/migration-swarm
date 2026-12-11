@@ -28,18 +28,19 @@ Rules:
 6. Python `str` indexing is by code point: use `chars()`, never byte indices on non-ASCII text.
 7. Exception classes the package defines stay Python: leave the `class ...Error(...)` in the shim and raise it from Rust by importing it (`py.import("{package}.<module>")?.getattr("<Name>")`); this callback is sanctioned.
 8. Ported modules may `use crate::<other>::...` for other modules already in Rust; for modules still in Python, import them from Rust at call time.
-9. PyO3 {pyo3} API (older names do not compile): `obj.cast::<PyDict>()` (not `downcast`), `s.to_cow()?` or `obj.extract::<String>()?` for text (`to_str` is unavailable under abi3), `Bound<'py, T>` everywhere (no GIL refs), `PyModule::new(py, name)`, `m.add_function(wrap_pyfunction!(f, m)?)`."""
+9. PyO3 {pyo3} API (older names do not compile): `obj.cast::<PyDict>()` (not `downcast`), `s.to_cow()?` or `obj.extract::<String>()?` for text (`to_str` is unavailable under abi3), `pyo3::types::PyInt` for Python integers, `Bound<'py, T>` everywhere (no GIL refs), `PyModule::new(py, name)`, `m.add_function(wrap_pyfunction!(f, m)?)`."""
 
 FULL_FORMAT = """Reply with every file in full, each in its own fenced block whose first line names it:
 
+```python
+# file: <path>.py
+...
+```
 ```rust
 // file: rust/src/<name>.rs
 ...
 ```
-```python
-# file: <path>.py
-...
-```"""
+Put the Python shim first and leave enough room to finish the Rust file. Start writing once the API and state design are clear."""
 
 EDIT_FORMAT = """Edit your previous files: one block per change,
 

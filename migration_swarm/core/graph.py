@@ -770,9 +770,11 @@ def build(ctx: RunContext, pack) -> StateGraph:
             (ctx.run_dir / "units.json").write_text(json.dumps(units))
         # Polish: with budget left (fixer.polish_max_usd), the strong agent tightens degraded units (which used the
         # lifted escape budgets) to the strict ones. A unit that fails polish is rolled back and stays degraded.
-        # One unit at a time, fewest escapes first, so each success is kept and the budget goes to likely wins.
+        # Polish dependencies first so callers can use the tightened implementations.
         degraded = sorted((uid for uid, u in units.items() if u["status"] == "degraded"),
-                          key=lambda x: sum(v for v in (units[x].get("escapes") or {}).values() if isinstance(v, (int, float))))
+                          key=lambda uid: (units[uid].get("layer", 0),
+                                           sum(v for v in (units[uid].get("escapes") or {}).values()
+                                               if isinstance(v, (int, float)))))
         polish_left = float(fx.get("polish_max_usd", 0.5))
         # correctness first: polish only once every unit is converted (budget goes to failures before quality)
         all_converted = not any(u["status"] == "failed" for u in units.values())

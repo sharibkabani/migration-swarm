@@ -4,6 +4,7 @@ import asyncio
 import json
 import types
 
+import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -228,7 +229,9 @@ def test_a_failed_polish_rolls_back_and_never_reverts_the_degraded_unit(tmp_path
     assert ("reset", "-q", "--hard", "abc") in git and rounds == [["d.js"]] and out == {}
 
 
-def test_polish_tightens_degraded_units_one_at_a_time_and_keeps_each_success(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("dependencies", "expected_order"), [([], ["a.js", "b.js"]), (["b.js"], ["b.js", "a.js"])])
+def test_polish_tightens_degraded_units_one_at_a_time_and_keeps_each_success(
+        tmp_path, monkeypatch, dependencies, expected_order):
     from migration_swarm.core import graph
 
     class FakeLLM:
@@ -266,13 +269,13 @@ def test_polish_tightens_degraded_units_one_at_a_time_and_keeps_each_success(tmp
     files = ["a.js", "b.js"]
     pack = types.SimpleNamespace(
         ESCAPE_KEYS=[], judge=judge, finalize=lambda _c, _s: {}, setup=lambda _c: {},
-        analyze=lambda _c: {"files": files, "edges": {f: [] for f in files}, "loc": {f: 1 for f in files},
+        analyze=lambda _c: {"files": files, "edges": {"a.js": dependencies, "b.js": []}, "loc": {f: 1 for f in files},
                             "total_loc": 2, "cycles": []},
         worker_prompt=lambda *a: ("sys", "u"),
         parse_worker_output=lambda text, exp, prev, outcomes=None: ({f.replace(".js", ".ts"): "x" for f in exp}, [], []),
         fixer=lambda c, s, uf, residue, units: ("sys", "task", [], lambda: ({u: {"files": {}} for u in residue}, {})))
     asyncio.run(graph.execute(ctx, pack))
-    assert polished == ["a.js", "b.js"]   # one at a time, fewest escapes first
+    assert polished == expected_order
     units = json.loads((rd / "units.json").read_text())
     assert units["a.js"]["status"] == "accepted" and units["a.js"]["model"] == "agent:polish"
     assert units["b.js"]["status"] == "degraded"

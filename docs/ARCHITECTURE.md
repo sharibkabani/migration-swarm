@@ -450,7 +450,8 @@ prompt caching, checkpointed resume, events and the dashboard, the MCP server an
   The pack's Python tools become in-process MCP tools (`plan_llm.plan_agent`), so plan runs get the full
   pipeline, unbilled.
 - **Polish.** With budget left (`fixer.polish_max_usd`, default $0.50), the strong agent tightens degraded units
-  to the strict escape budgets, one unit at a time with the fewest escapes first. A unit that fails is rolled
+  to the strict escape budgets, one unit at a time in dependency order, with the fewest escapes first within
+  each layer. A unit that fails is rolled
   back and stays degraded. Measured on cheerio (free, plan): both degraded files were tightened for $0.47,
   ending at 24 casts/kLOC and 0 `any`, against Claude Code's 23 and 0.
 - **Degraded allowances.** These are unlimited by default and can be capped per file with a dict. On cheerio,
