@@ -222,7 +222,8 @@ EVAL_TABLE = [
     ("wall s", "wall_s", "num"),
 ]
 
-BASELINES = {"claude-single": lambda *a: _ev().run_claude(*a)}
+BASELINES = {"claude-single": lambda *a: _ev().run_claude(*a),
+             "swarm-cc": lambda *a, **k: _ev().run_swarm_cc(*a, **k)}
 
 
 def eval_prepare(*a):

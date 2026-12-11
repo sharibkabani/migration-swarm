@@ -154,3 +154,36 @@ def test_py_to_rust_tail_agent_finishes_a_unit_with_the_real_pack_tools(tmp_path
     assert "tests pass" in seen[2], seen[2]          # write_file returns the full check
     assert report["final"]["build_ok"] and report["final"]["remaining_python"] == []
     assert (ctx.workdir / "rust/src/pkg_calc.rs").read_text() == good
+
+
+@pytest.mark.docker
+def test_benchmark_scorer_fails_untouched_and_tampered_trees_and_passes_a_correct_port(tmp_path):
+    """The obvious checks on the scorer every system is graded by: no port is not a success, the hand-written port
+    is, and the same port with a test file edited is not."""
+    from migration_swarm.migrations.py_to_rust import evaluate
+    repo = tmp_path / "pyrepo"
+    shutil.copytree(FIXTURE, repo, ignore=shutil.ignore_patterns("expected", "__pycache__"))
+    for cmd in (["git", "init", "-q"], ["git", "add", "-A"],
+                ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]):
+        subprocess.run(cmd, cwd=repo, check=True)
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    entry = {"name": "pyrepo", "pre_migration_sha": sha, "image": "python:3.12-bookworm",
+             "install": "python -m venv .venv && .venv/bin/pip install -q pytest==8.3.4",
+             "test": "PYTHONPATH=. .venv/bin/python -m pytest -p no:cacheprovider -q tests", "test_runner": "pytest",
+             "source_dirs": ["pkg"], "test_paths": ["tests/**"]}
+    prep = evaluate.prepare(entry, repo, tmp_path / "prep")
+
+    untouched = evaluate.score(entry, prep, Path(prep["tree"]), tmp_path / "e0")
+    assert not untouched["success"] and untouched["ported"] == 0 and untouched["tests_equal"]
+
+    port = tmp_path / "port"
+    shutil.copytree(prep["tree"], port, symlinks=True)
+    shutil.copytree(EXPECTED, port, dirs_exist_ok=True)
+    good = evaluate.score(entry, prep, port, tmp_path / "e1")
+    assert good["success"], good
+    assert good["ported"] == good["modules"] == 3 and good["python_left"] == 0 and good["api_changes"] == 0
+
+    t = port / "tests" / "test_pkg.py"
+    t.write_text(t.read_text() + "\n# edited\n")
+    tampered = evaluate.score(entry, prep, port, tmp_path / "e2")
+    assert not tampered["success"] and tampered["test_violations"] == ["tests/test_pkg.py"]

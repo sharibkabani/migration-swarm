@@ -22,7 +22,9 @@ from migration_swarm.core.context import RepoSpec, RunContext
 from migration_swarm.core.evals import SystemOutput
 from migration_swarm.core.sandbox import Mount
 from migration_swarm.core.testresults import TestResult
-from migration_swarm.migrations.py_to_rust import analyzer, judge, prompts, rust, setup_step
+from migration_swarm.migrations.py_to_rust import analyzer, prompts, rust, setup_step
+# not `import judge`: the package's judge() hook shadows the module
+from migration_swarm.migrations.py_to_rust.judge import api_reasons, regenerate_lib, rs_for
 
 HERE = Path(__file__).parent
 ENGINE = HERE.parents[2]  # the directory holding the migration_swarm package (mounted for the agent's self-check)
@@ -60,7 +62,7 @@ def score(entry: dict, prep: dict, tree: Path, eval_dir: Path) -> dict:
     a, info = prep["analysis"], prep["setup"]
     ctx = _ctx(eval_dir, tree, entry)
     budgets = ctx.cfg["escape_budgets"]
-    judge.regenerate_lib(ctx, a)
+    regenerate_lib(ctx, a)
     so, errors = rust.build(ctx, release=True)
     overlay = setup_step.build_overlay(ctx, {info["so_path"]: so}, name="eval_overlay") if so else None
     tests = setup_step.run_tests(ctx, overlay) if so else TestResult(ok=False, tail="release build failed")
@@ -70,11 +72,11 @@ def score(entry: dict, prep: dict, tree: Path, eval_dir: Path) -> dict:
     per_module = {}
     for f, mod in modules.items():
         shim = rust.scan_shim((tree / f).read_text())[0] if (tree / f).exists() else {"py_logic_kept": 0}
-        rs = tree / judge.rs_for(a, f)
+        rs = tree / rs_for(a, f)
         rs_scan = rust.scan_rust(rs.read_text(), a["packages"])[0] if rs.exists() else {}
         counts = {k: shim.get(k, 0) + rs_scan.get(k, 0) for k in rust.ESCAPE_KEYS}
         over = [k for k, n in counts.items() if n > (0 if k in ("py_eval", "unsafe") else budgets.get(k, 0))]
-        api_problems = judge.api_reasons(info["api"].get(mod, {}), api.get(mod, {"__error__": "build failed"}))
+        api_problems = api_reasons(info["api"].get(mod, {}), api.get(mod, {"__error__": "build failed"}))
         per_module[f] = {"ported": rs.exists() and not over, "rust": rs.exists(), "over_budget": over,
                          "escapes": counts, "api": api_problems}
     changed = integrity.verify(tree, info["protected"])
@@ -116,12 +118,13 @@ Modules to port ({n}):
 Check your work with `python3 /opt/msw-run/check.py`. It regenerates lib.rs, builds the crate, runs the unchanged test suite ({baseline} tests pass on the original), compares every module's public API with the original and scans every shim and .rs for escapes against the budgets. That is exactly what you are scored on, with a release build. Run it often, and before you stop make sure it reports no problems, or that you cannot fix the rest. Never edit the tests. Your budget is ${budget}."""
 
 
-def run_claude(entry: dict, prep: dict, clone_src: Path, run_dir: Path, cfg: dict) -> SystemOutput:
+FINISH = """
+
+Cheap parallel workers already made a first pass: {done} of the {n} modules are ported and pass the checks. Start by running the self-check: it lists what is left (modules not ported yet, Python left in shims, API changes, test failures). Finish those. Edit an already-ported module only when a fix needs it."""
+
+
+def _claude(entry: dict, prep: dict, tree: Path, run_dir: Path, cfg: dict, extra: str = "") -> SystemOutput:
     a, info = prep["analysis"], prep["setup"]
-    tree = run_dir / "tree"
-    if tree.exists():
-        shutil.rmtree(tree)
-    subprocess.run(["cp", "-cR", prep["tree"], str(tree)], check=True)  # APFS clone: instant, .venv included
     bundle = run_dir / "msw-run"
     bundle.mkdir(parents=True, exist_ok=True)
     shutil.copy(HERE / "claude_check.py", bundle / "check.py")
@@ -133,9 +136,41 @@ def run_claude(entry: dict, prep: dict, clone_src: Path, run_dir: Path, cfg: dic
                        rules="For each module" + rules.format(package=info["package"], lib=rust.LIB, pyo3=rust.PYO3,
                                                               rust=rust.TOOLCHAIN_VERSION),
                        n=len(a["files"]), files="\n".join(f"- {f} ({a['loc'][f]} lines)" for f in a["files"]),
-                       baseline=info["baseline"]["passed"], budget=cfg["budget_usd"])
-    out = claude_code.run(tree, rust.image(), task, run_dir, cfg, bundle=bundle,
-                          mounts=[Mount(ENGINE / "migration_swarm", "/opt/msw-engine/migration_swarm")],
-                          env={"CARGO_NET_OFFLINE": "true"})
+                       baseline=info["baseline"]["passed"], budget=cfg["budget_usd"]) + extra
+    return claude_code.run(tree, rust.image(), task, run_dir, cfg, bundle=bundle,
+                           mounts=[Mount(ENGINE / "migration_swarm", "/opt/msw-engine/migration_swarm")],
+                           env={"CARGO_NET_OFFLINE": "true"})
+
+
+def run_claude(entry: dict, prep: dict, clone_src: Path, run_dir: Path, cfg: dict) -> SystemOutput:
+    """One Claude Code agent ports the whole package, from the prepared tree."""
+    tree = run_dir / "tree"
+    if tree.exists():
+        shutil.rmtree(tree)
+    subprocess.run(["cp", "-cR", prep["tree"], str(tree)], check=True)  # APFS clone: instant, .venv included
+    out = _claude(entry, prep, tree, run_dir, cfg)
     out.wall_s += prep["setup_s"]
     return out
+
+
+def run_swarm_cc(entry: dict, prep: dict, clone_src: Path, run_dir: Path, cfg: dict, pack=None) -> SystemOutput:
+    """Haiku workers port every module in parallel (one shot plus retries with the judge's reasons), then one
+    Claude Code agent finishes what they left, on the same tree."""
+    from migration_swarm.core.evals import swarm_system
+    c = {**cfg, "triage": {**(cfg.get("triage") or {}), "enabled": False},
+         "fixer": {**(cfg.get("fixer") or {}), "agents": [], "lead_hard": False, "polish_degraded": False}}
+    first = swarm_system(8)(entry, prep, clone_src, run_dir, c, pack=pack)
+    tree = first.final_tree
+    m = score(entry, prep, tree, run_dir / "first-pass")
+    left = m["modules"] - m["ported"]
+    if m["success"]:
+        return first
+    remaining = max(cfg["budget_usd"] - (first.cost_usd or 0), 0.5)
+    out = _claude(entry, prep, tree, run_dir / "finish", {**cfg, "budget_usd": remaining},
+                  FINISH.format(done=m["ported"], n=m["modules"]))
+    tokens = {k: (first.tokens or {}).get(k, 0) + (out.tokens or {}).get(k, 0) for k in ("input", "output")}
+    return SystemOutput(tree, first.wall_s + out.wall_s, (first.cost_usd or 0) + (out.cost_usd or 0), tokens,
+                        {**{f"first_{k}": v for k, v in first.extra.items()}, **out.extra,
+                         "first_pass_ported": m["ported"], "first_pass_left": left,
+                         "first_pass_cost": first.cost_usd, "first_pass_wall_s": round(first.wall_s, 1)},
+                        error=out.error)
